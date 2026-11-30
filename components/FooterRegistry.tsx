@@ -20,7 +20,7 @@ export default function FooterRegistry() {
           <div className="lg:col-span-5 space-y-4">
             <div className="flex items-center gap-3">
               <img
-                src="/images/logo/ICS-logo.png"
+                src="/images/logo/ICS-Logo.png"
                 alt="Logo-ICS"
                 className="w-12 h-12 sm:w-16 sm:h-16 object-contain group-hover:scale-105 transition-transform"
               />

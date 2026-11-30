@@ -652,11 +652,10 @@ function UserVaultContent({ params }: PageProps) {
               <button
                 type="button"
                 onClick={() => setActiveTab('collection')}
-                className={`px-6 py-2.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all flex items-center gap-2 cursor-pointer ${
-                  activeTab === 'collection'
-                    ? 'bg-red-600 text-white shadow-lg shadow-red-600/30'
-                    : 'text-muted-hitam hover:text-foreground-hitam'
-                }`}
+                className={`px-6 py-2.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all flex items-center gap-2 cursor-pointer ${activeTab === 'collection'
+                  ? 'bg-red-600 text-white shadow-lg shadow-red-600/30'
+                  : 'text-muted-hitam hover:text-foreground-hitam'
+                  }`}
               >
                 <Star className="w-4 h-4" /> Vault Showcase Kartu ({userCards.length})
               </button>
@@ -664,11 +663,10 @@ function UserVaultContent({ params }: PageProps) {
               <button
                 type="button"
                 onClick={() => setActiveTab('sets')}
-                className={`px-6 py-2.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all flex items-center gap-2 cursor-pointer ${
-                  activeTab === 'sets'
-                    ? 'bg-red-600 text-white shadow-lg shadow-red-600/30'
-                    : 'text-muted-hitam hover:text-foreground-hitam'
-                }`}
+                className={`px-6 py-2.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all flex items-center gap-2 cursor-pointer ${activeTab === 'sets'
+                  ? 'bg-red-600 text-white shadow-lg shadow-red-600/30'
+                  : 'text-muted-hitam hover:text-foreground-hitam'
+                  }`}
               >
                 <Layers className="w-4 h-4" /> Set Yang Sedang Dibangun ({activeSets.length})
               </button>
@@ -676,11 +674,10 @@ function UserVaultContent({ params }: PageProps) {
               <button
                 type="button"
                 onClick={() => setActiveTab('card')}
-                className={`px-6 py-2.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all flex items-center gap-2 cursor-pointer ${
-                  activeTab === 'card'
-                    ? 'bg-red-600 text-white shadow-lg shadow-red-600/30'
-                    : 'text-muted-hitam hover:text-foreground-hitam'
-                }`}
+                className={`px-6 py-2.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all flex items-center gap-2 cursor-pointer ${activeTab === 'card'
+                  ? 'bg-red-600 text-white shadow-lg shadow-red-600/30'
+                  : 'text-muted-hitam hover:text-foreground-hitam'
+                  }`}
               >
                 <CreditCard className="w-4 h-4" /> Kartu Keanggotaan ICS COA Card
               </button>
@@ -703,26 +700,23 @@ function UserVaultContent({ params }: PageProps) {
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 animate-fadeIn">
                   {userCards.map((card) => {
-                    const cardTitle = card.card_number
-                      ? `${card.card_name} ${
-                          card.card_number.startsWith('#') ? card.card_number : `#${card.card_number}`
-                        }`
-                      : card.card_name;
+                    const cardTitle = card.card_name;
 
                     return (
-                      <div
+                      <Link
                         key={card.id}
-                        className="bg-card-putih border border-line-putih hover:border-red-500/40 rounded-3xl p-5 space-y-4 transition-all duration-300 hover:-translate-y-0.5 shadow-sm group"
+                        href={`/set-registry/check-ics/${encodeURIComponent(card.cert_number)}`}
+                        className="block bg-card-putih border border-line-putih hover:border-red-500/40 rounded-3xl p-5 space-y-4 transition-all duration-300 hover:-translate-y-0.5 shadow-sm group"
                       >
-                        <div className="relative aspect-[3/4] bg-elevated-putih rounded-2xl border border-line-putih-soft p-3 flex items-center justify-center overflow-hidden">
+                        <div className="relative aspect-[3/4] w-full bg-elevated-putih rounded-2xl border border-line-putih-soft p-2 sm:p-3 flex items-center justify-center overflow-hidden">
                           <Image
                             src={resolveValidImageUrl(card.front_image_url)}
                             alt={cardTitle}
-                            width={180}
-                            height={250}
-                            className="object-contain max-h-full group-hover:scale-105 transition-transform duration-300"
+                            width={896}
+                            height={1200}
+                            className="w-full h-auto max-h-full object-contain group-hover:scale-105 transition-transform duration-300"
                           />
-                          <div className="absolute top-3 right-3 bg-red-600/95 text-white text-[10px] font-black px-2 py-0.5 rounded shadow uppercase">
+                          <div className="absolute top-2.5 right-2.5 sm:top-3 sm:right-3 bg-red-600/95 text-white text-[10px] font-black px-2 py-0.5 rounded shadow uppercase">
                             {Number(card.final_grade).toFixed(1)} {card.grade_label}
                           </div>
                         </div>
@@ -736,46 +730,13 @@ function UserVaultContent({ params }: PageProps) {
                           </h3>
                           <p className="text-[11px] text-muted-hitam line-clamp-1">{card.set_name}</p>
                         </div>
-
-                        <div className="grid grid-cols-2 gap-1.5 text-[10px] font-mono pt-2 border-t border-line-putih-soft">
-                          <span className="bg-elevated-putih p-1.5 rounded text-muted-hitam">
-                            Centering:{' '}
-                            <strong className="text-emerald-600 dark:text-emerald-400">
-                              {Number(card.sub_centering).toFixed(1)}
-                            </strong>
-                          </span>
-                          <span className="bg-elevated-putih p-1.5 rounded text-muted-hitam">
-                            Corners:{' '}
-                            <strong className="text-emerald-600 dark:text-emerald-400">
-                              {Number(card.sub_corners).toFixed(1)}
-                            </strong>
-                          </span>
-                          <span className="bg-elevated-putih p-1.5 rounded text-muted-hitam">
-                            Edges:{' '}
-                            <strong className="text-emerald-600 dark:text-emerald-400">
-                              {Number(card.sub_edges).toFixed(1)}
-                            </strong>
-                          </span>
-                          <span className="bg-elevated-putih p-1.5 rounded text-muted-hitam">
-                            Surface:{' '}
-                            <strong className="text-emerald-600 dark:text-emerald-400">
-                              {Number(card.sub_surface).toFixed(1)}
-                            </strong>
-                          </span>
-                        </div>
-
-                        <Link
-                          href={`/check-ics?cert=${encodeURIComponent(card.cert_number)}`}
-                          className="w-full bg-elevated-putih hover:bg-gray-200/70 dark:hover:bg-white/10 border border-line-putih text-foreground-hitam font-bold text-xs py-2.5 rounded-xl flex items-center justify-center gap-1.5 transition-all"
-                        >
-                          Verifikasi Sertifikat <ExternalLink className="w-3.5 h-3.5 text-accent" />
-                        </Link>
-                      </div>
+                      </Link>
                     );
                   })}
                 </div>
               )
             )}
+
 
             {/* ========================================================================= */}
             {/* 4B. TAB 2: ACTIVE SETS BUILDING (LIVE DARI card_registry)                 */}
@@ -995,11 +956,10 @@ function UserVaultContent({ params }: PageProps) {
                           setEditAvatarPreview(null);
                           setEditAvatarBg(grad.value);
                         }}
-                        className={`w-6 h-6 rounded-full bg-gradient-to-br ${grad.value} cursor-pointer transition-transform ${
-                          !editAvatarPreview && editAvatarBg === grad.value
-                            ? 'ring-2 ring-offset-2 ring-red-600 scale-110'
-                            : 'opacity-75 hover:opacity-100'
-                        }`}
+                        className={`w-6 h-6 rounded-full bg-gradient-to-br ${grad.value} cursor-pointer transition-transform ${!editAvatarPreview && editAvatarBg === grad.value
+                          ? 'ring-2 ring-offset-2 ring-red-600 scale-110'
+                          : 'opacity-75 hover:opacity-100'
+                          }`}
                         title={grad.label}
                       />
                     ))}

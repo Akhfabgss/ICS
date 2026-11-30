@@ -3,13 +3,13 @@
 import { useState, useEffect, useMemo, use, Suspense } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
+import { useRouter } from 'next/navigation';
 import { supabase } from '@/lib/supabase';
 import {
   Trophy,
   ArrowLeft,
   Search,
   Layers,
-  ExternalLink,
   UserCheck,
   Loader2,
   Database,
@@ -51,6 +51,8 @@ interface ChecklistRow {
   certId: string;
   cardNo: string;
   name: string;
+  setName: string;
+  ownerHandle: string | null;
   language: string;
   popGem10: number;
   popMint95: number;
@@ -129,10 +131,20 @@ function formatTcgDisplay(raw: string | null): string {
     .join(' ');
 }
 
+function formatCollectorHandle(collector?: CollectorRow): string | null {
+  if (!collector) return null;
+  if (collector.username) {
+    const clean = collector.username.trim();
+    return clean.startsWith('@') ? clean : `@${clean}`;
+  }
+  return collector.display_name || null;
+}
+
 // =========================================================================
 // INTERNAL CLIENT COMPONENT (DIBUNGKUS SUSPENSE DI EXPORT DEFAULT)
 // =========================================================================
 function SetDetailContent({ params }: PageProps) {
+  const router = useRouter();
   const resolvedParams = use(params);
   const rawParamId = resolvedParams.id;
   const targetSlug = normalizeSlug(rawParamId);
@@ -222,6 +234,8 @@ function SetDetailContent({ params }: PageProps) {
         bestGrade: number;
         cardNo: string;
         name: string;
+        setName: string;
+        ownerHandle: string | null;
         language: string;
         popGem10: number;
         popMint95: number;
@@ -233,7 +247,10 @@ function SetDetailContent({ params }: PageProps) {
     matchedCards.forEach((card) => {
       const cleanNo = (card.card_number || '').trim();
       const cleanName = card.card_name.trim();
-      const key = `${cleanNo.toLowerCase()}::${cleanName.toLowerCase()}`;
+      const cleanSet = card.set_name.trim();
+      const key = `${cleanNo.toLowerCase()}::${cleanName.toLowerCase()}::${card.cert_number.toLowerCase()}`;
+      const ownerObj = card.collector_id ? collectorMap.get(card.collector_id) : undefined;
+      const ownerHandle = formatCollectorHandle(ownerObj);
 
       if (!grouped.has(key)) {
         grouped.set(key, {
@@ -242,6 +259,8 @@ function SetDetailContent({ params }: PageProps) {
           bestGrade: Number(card.final_grade || 0),
           cardNo: cleanNo ? (cleanNo.startsWith('#') ? cleanNo : `#${cleanNo}`) : '-',
           name: cleanName,
+          setName: cleanSet || '-',
+          ownerHandle,
           language: card.language || 'Japanese',
           popGem10: 0,
           popMint95: 0,
@@ -265,6 +284,10 @@ function SetDetailContent({ params }: PageProps) {
         entry.bestCertNumber = card.cert_number;
       }
 
+      if (!entry.ownerHandle && ownerHandle) {
+        entry.ownerHandle = ownerHandle;
+      }
+
       const validImg = resolveValidImageUrl(card.front_image_url);
       if (entry.image === FALLBACK_CARD_IMAGE && validImg !== FALLBACK_CARD_IMAGE) {
         entry.image = validImg;
@@ -278,13 +301,15 @@ function SetDetailContent({ params }: PageProps) {
         certId: item.bestCertNumber,
         cardNo: item.cardNo,
         name: item.name,
+        setName: item.setName,
+        ownerHandle: item.ownerHandle,
         language: item.language,
         popGem10: item.popGem10,
         popMint95: item.popMint95,
         totalPop: item.totalPop,
         image: item.image,
       }));
-  }, [matchedCards]);
+  }, [matchedCards, collectorMap]);
 
   // =========================================================================
   // 2. KLASEMEN KOLEKTOR KHUSUS SET / SUB-KATEGORI INI
@@ -367,8 +392,8 @@ function SetDetailContent({ params }: PageProps) {
       matchMode === 'set' && firstCard?.set_name
         ? firstCard.set_name
         : firstCard?.tcg_type
-        ? `${formatTcgDisplay(firstCard.tcg_type)} — Katalog Koleksi`
-        : fallbackTitle;
+          ? `${formatTcgDisplay(firstCard.tcg_type)} — Katalog Koleksi`
+          : fallbackTitle;
 
     const category = firstCard ? formatTcgDisplay(firstCard.tcg_type) : 'ICS Registry';
 
@@ -405,7 +430,9 @@ function SetDetailContent({ params }: PageProps) {
       (card) =>
         card.name.toLowerCase().includes(query) ||
         card.cardNo.toLowerCase().includes(query) ||
-        card.certId.toLowerCase().includes(query)
+        card.certId.toLowerCase().includes(query) ||
+        card.setName.toLowerCase().includes(query) ||
+        (card.ownerHandle || '').toLowerCase().includes(query)
     );
   }, [cardChecklist, searchQuery]);
 
@@ -436,20 +463,18 @@ function SetDetailContent({ params }: PageProps) {
           <div className="absolute top-0 right-0 w-96 h-96 bg-red-600/15 blur-[100px] pointer-events-none rounded-full" />
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center relative z-10">
-            {/* Left Card Preview */}
             <div className="lg:col-span-3 flex justify-center">
               <div className="w-36 h-48 bg-[#0A0C10] rounded-2xl border border-line-hitam p-2 relative flex items-center justify-center shadow-xl group">
                 <Image
                   src={setData.bannerImage}
                   alt={setData.title}
-                  width={140}
-                  height={190}
-                  className="object-contain max-h-full group-hover:scale-105 transition-transform duration-300"
+                  width={896}
+                  height={1200}
+                  className="w-auto h-full max-w-full object-contain group-hover:scale-105 transition-transform duration-300"
                 />
               </div>
             </div>
 
-            {/* Right Set Info */}
             <div className="lg:col-span-9 space-y-4">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-[10px] font-bold text-red-400 bg-red-950/60 border border-red-500/30 px-3 py-1 rounded-full uppercase tracking-wider">
@@ -464,7 +489,6 @@ function SetDetailContent({ params }: PageProps) {
                 {loading ? 'Memuat Detail Set...' : setData.title}
               </h1>
 
-              {/* Set Stats Bar */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2">
                 <div className="bg-elevated-hitam border border-line-hitam-soft rounded-xl p-3">
                   <span className="text-subtle-putih text-[10px] block uppercase font-mono">
@@ -514,11 +538,10 @@ function SetDetailContent({ params }: PageProps) {
             <button
               type="button"
               onClick={() => setActiveTab('checklist')}
-              className={`flex-1 sm:flex-initial px-6 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 cursor-pointer ${
-                activeTab === 'checklist'
+              className={`flex-1 sm:flex-initial px-6 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 cursor-pointer ${activeTab === 'checklist'
                   ? 'bg-red-600 text-white shadow-lg shadow-red-600/30'
                   : 'text-muted-hitam hover:text-foreground-hitam'
-              }`}
+                }`}
             >
               <Layers className="w-4 h-4" /> Checklist Kartu ({setData.totalCardsInSet})
             </button>
@@ -526,11 +549,10 @@ function SetDetailContent({ params }: PageProps) {
             <button
               type="button"
               onClick={() => setActiveTab('leaderboard')}
-              className={`flex-1 sm:flex-initial px-6 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 cursor-pointer ${
-                activeTab === 'leaderboard'
+              className={`flex-1 sm:flex-initial px-6 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 cursor-pointer ${activeTab === 'leaderboard'
                   ? 'bg-red-600 text-white shadow-lg shadow-red-600/30'
                   : 'text-muted-hitam hover:text-foreground-hitam'
-              }`}
+                }`}
             >
               <Trophy className="w-4 h-4 text-amber-400" /> Klasemen Set Ini ({setLeaders.length})
             </button>
@@ -541,7 +563,7 @@ function SetDetailContent({ params }: PageProps) {
               <Search className="w-4 h-4 text-subtle-hitam absolute left-3.5 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
-                placeholder="Cari nama, nomor kartu, atau cert..."
+                placeholder="Cari nama, set, pemilik, atau cert..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 className="w-full bg-card-putih border border-line-putih rounded-xl pl-10 pr-4 py-2 text-xs text-foreground-hitam placeholder-subtle-hitam focus:outline-none focus:border-red-500/60 transition-colors shadow-xs"
@@ -575,31 +597,49 @@ function SetDetailContent({ params }: PageProps) {
                 <table className="w-full text-left text-xs sm:text-sm">
                   <thead>
                     <tr className="border-b border-line-putih text-[10px] font-bold uppercase tracking-wider text-muted-hitam bg-elevated-putih">
-                      <th className="py-4 px-6">NO KARTU</th>
-                      <th className="py-4 px-6">NAMA KARTU</th>
+                      <th className="py-4 px-6">NAMA KARTU &amp; CERT</th>
+                      <th className="py-4 px-6">SET NAME</th>
+                      <th className="py-4 px-6">AKUN PEMILIK</th>
                       <th className="py-4 px-6 text-center">BAHASA / EDISI</th>
                       <th className="py-4 px-6 text-center">POP GEM MINT 10</th>
                       <th className="py-4 px-6 text-center">POP MINT 9.5</th>
-                      <th className="py-4 px-6 text-right">AKSI</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-line-putih-soft font-mono">
                     {filteredChecklist.map((card) => (
-                      <tr key={card.key} className="hover:bg-elevated-putih/70 transition-colors">
-                        <td className="py-4 px-6 font-bold text-accent">{card.cardNo}</td>
-                        <td className="py-4 px-6 font-sans font-bold text-foreground-hitam">
+                      <tr
+                        key={card.key}
+                        onClick={() =>
+                          router.push(`/set-registry/check-ics/${encodeURIComponent(card.certId)}`)
+                        }
+                        className="hover:bg-elevated-putih/70 transition-colors cursor-pointer group"
+                      >
+                        <td className="py-4 px-6 font-sans">
                           <div className="flex items-center gap-3">
                             <div className="w-8 h-10 bg-elevated-putih rounded border border-line-putih p-0.5 shrink-0 flex items-center justify-center overflow-hidden">
                               <Image
                                 src={card.image}
                                 alt={card.name}
-                                width={28}
-                                height={36}
-                                className="object-contain"
+                                width={896}
+                                height={1200}
+                                className="w-auto h-full max-w-full object-contain"
                               />
                             </div>
-                            <span>{card.name}</span>
+                            <div>
+                              <span className="font-bold text-foreground-hitam group-hover:text-accent transition-colors block">
+                                {card.name}
+                              </span>
+                              <span className="text-[11px] font-mono text-subtle-hitam block">
+                                {card.certId}
+                              </span>
+                            </div>
                           </div>
+                        </td>
+                        <td className="py-4 px-6 font-sans text-xs text-muted-hitam">
+                          {card.setName}
+                        </td>
+                        <td className="py-4 px-6 font-sans text-xs font-semibold text-foreground-hitam">
+                          {card.ownerHandle || 'Belum Diklaim'}
                         </td>
                         <td className="py-4 px-6 text-center font-bold text-amber-600 dark:text-amber-400">
                           {card.language}
@@ -609,14 +649,6 @@ function SetDetailContent({ params }: PageProps) {
                         </td>
                         <td className="py-4 px-6 text-center text-muted-hitam">
                           {card.popMint95} Slabs
-                        </td>
-                        <td className="py-4 px-6 text-right">
-                          <Link
-                            href={`/set-registry/check-ics?cert=${encodeURIComponent(card.certId)}`}
-                            className="text-xs font-sans font-bold text-accent hover:text-red-500 inline-flex items-center gap-1 bg-elevated-putih border border-line-putih px-3 py-1.5 rounded-lg transition-all"
-                          >
-                            Cek Pop Report <ExternalLink className="w-3.5 h-3.5" />
-                          </Link>
                         </td>
                       </tr>
                     ))}
@@ -673,11 +705,10 @@ function SetDetailContent({ params }: PageProps) {
                       <tr key={leader.collectorId} className="hover:bg-elevated-putih/70 transition-colors">
                         <td className="py-4 px-6 text-center">
                           <span
-                            className={`inline-flex items-center justify-center w-7 h-7 rounded-lg font-black text-xs border ${
-                              leader.rank === 1
+                            className={`inline-flex items-center justify-center w-7 h-7 rounded-lg font-black text-xs border ${leader.rank === 1
                                 ? 'text-amber-600 dark:text-amber-400 bg-amber-500/10 border-amber-500/40'
                                 : 'text-muted-hitam bg-elevated-putih border-line-putih'
-                            }`}
+                              }`}
                           >
                             {leader.rank}
                           </span>

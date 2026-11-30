@@ -682,9 +682,9 @@ export default function SetRegistryHomePage() {
                       <Image
                         src={set.image}
                         alt={set.title}
-                        width={80}
-                        height={110}
-                        className="object-contain max-h-full group-hover:scale-105 transition-transform duration-300"
+                        width={896}
+                        height={1200}
+                        className="w-full h-auto max-h-full object-contain group-hover:scale-105 transition-transform duration-300"
                       />
                     </div>
 

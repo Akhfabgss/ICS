@@ -10,10 +10,11 @@ import RegistryCategoryFilter, {
 } from '@/components/RegistryCategoryFilter';
 import {
   BarChart3,
-  Search,
   ArrowLeft,
   Loader2,
   Database,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 
 // =========================================================================
@@ -42,6 +43,7 @@ interface PopReportItem {
   id: string;
   tcgCategory: 'pokemon' | 'onepiece' | 'yugioh' | 'other';
   rawTcgType: string;
+  certNumber: string;
   cardName: string;
   setName: string;
   totalPop: number;
@@ -52,6 +54,8 @@ interface PopReportItem {
   gemMintRatio: string;
   image: string;
 }
+
+const PAGE_SIZE = 20;
 
 // =========================================================================
 // HELPER GAMBAR & NORMALISASI KATEGORI
@@ -93,6 +97,7 @@ export default function PopReportPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [selectedSubType, setSelectedSubType] = useState<string>('all');
+  const [currentPage, setCurrentPage] = useState<number>(1);
 
   // State Data Database
   const [loading, setLoading] = useState(true);
@@ -109,7 +114,7 @@ export default function PopReportPage() {
           supabase
             .from('card_registry')
             .select(
-              'id, cert_number, card_name, set_name, card_number, tcg_type, final_grade, front_image_url, is_frozen'
+              'id, cert_number, card_name, set_name, tcg_type, final_grade, front_image_url, is_frozen'
             )
             .eq('is_frozen', false),
           supabase
@@ -187,6 +192,7 @@ export default function PopReportPage() {
         id: string;
         tcgCategory: 'pokemon' | 'onepiece' | 'yugioh' | 'other';
         rawTcgType: string;
+        certNumber: string;
         cardName: string;
         setName: string;
         totalPop: number;
@@ -200,6 +206,7 @@ export default function PopReportPage() {
 
     cards.forEach((card) => {
       const cleanSet = card.set_name.trim();
+      const cleanCert = card.cert_number.trim();
       const cleanName = card.card_name.trim();
       const cleanNo = (card.card_number || '').trim();
       const key = `${cleanSet.toLowerCase()}::${cleanNo.toLowerCase()}::${cleanName.toLowerCase()}`;
@@ -214,6 +221,7 @@ export default function PopReportPage() {
           tcgCategory: normalizeTcgCategory(card.tcg_type),
           rawTcgType: card.tcg_type || 'OTHER',
           cardName: formattedCardTitle,
+          certNumber: cleanCert,
           setName: cleanSet,
           totalPop: 0,
           grade10: 0,
@@ -269,11 +277,36 @@ export default function PopReportPage() {
       const matchesSearch =
         !query ||
         item.cardName.toLowerCase().includes(query) ||
+        item.certNumber.toLowerCase().includes(query) ||
         item.setName.toLowerCase().includes(query) ||
         item.rawTcgType.toLowerCase().includes(query);
       return matchesCategory && matchesSearch;
     });
   }, [popData, selectedCategory, selectedSubType, categories, searchQuery]);
+
+  // Reset ke halaman 1 saat filter atau pencarian berubah
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchQuery, selectedCategory, selectedSubType]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredPop.length / PAGE_SIZE));
+  const safeCurrentPage = Math.min(currentPage, totalPages);
+
+  const paginatedPop = useMemo(() => {
+    const startIndex = (safeCurrentPage - 1) * PAGE_SIZE;
+    return filteredPop.slice(startIndex, startIndex + PAGE_SIZE);
+  }, [filteredPop, safeCurrentPage]);
+
+  const pageNumbers = useMemo(() => {
+    const pages: number[] = [];
+    for (let i = 1; i <= totalPages; i += 1) {
+      pages.push(i);
+    }
+    return pages;
+  }, [totalPages]);
+
+  const startItemNumber = filteredPop.length === 0 ? 0 : (safeCurrentPage - 1) * PAGE_SIZE + 1;
+  const endItemNumber = Math.min(safeCurrentPage * PAGE_SIZE, filteredPop.length);
 
   return (
     <div className="bg-surface text-foreground-hitam min-h-screen pt-28 pb-20 transition-colors duration-300">
@@ -302,7 +335,7 @@ export default function PopReportPage() {
           </span>
 
           <h1 className="text-3xl sm:text-5xl font-extrabold text-foreground-hitam tracking-tight leading-tight">
-            ICS Population Report <span className="text-accent">(Pop Report)</span>
+            ICS Population Report <br /><span className="text-accent">(Pop Report)</span>
           </h1>
 
           <p className="text-muted-hitam text-xs sm:text-sm leading-relaxed">
@@ -359,7 +392,7 @@ export default function PopReportPage() {
         />
 
         {/* ========================================================================= */}
-        {/* 4. POPULATION REPORT TABLE                                                */}
+        {/* 4. POPULATION REPORT TABLE + PAGINATION (20 ITEM / HALAMAN)              */}
         {/* ========================================================================= */}
         <div className="bg-card-putih border border-line-putih rounded-3xl overflow-hidden shadow-sm">
           {loading ? (
@@ -376,66 +409,118 @@ export default function PopReportPage() {
               </p>
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs sm:text-sm">
-                <thead>
-                  <tr className="border-b border-line-putih text-[10px] font-bold uppercase tracking-wider text-muted-hitam bg-elevated-putih">
-                    <th className="py-4 px-6">DETAIL KARTU & SET</th>
-                    <th className="py-4 px-6 text-center">TOTAL POP</th>
-                    <th className="py-4 px-6 text-center text-amber-600 dark:text-amber-400">GRADE 10</th>
-                    <th className="py-4 px-6 text-center text-emerald-600 dark:text-emerald-400">GRADE 9.5</th>
-                    <th className="py-4 px-6 text-center text-muted-hitam">GRADE 9.0</th>
-                    <th className="py-4 px-6 text-center text-subtle-hitam">&lt; GRADE 9</th>
-                    <th className="py-4 px-6 text-right">GEM MINT RATIO</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-line-putih-soft font-mono">
-                  {filteredPop.map((item) => (
-                    <tr key={item.id} className="hover:bg-elevated-putih/70 transition-colors">
-
-                      <td className="py-4 px-6 font-sans">
-                        <div className="flex items-center gap-3">
-                          <div className="w-10 h-14 bg-elevated-putih rounded border border-line-putih p-0.5 shrink-0 flex items-center justify-center overflow-hidden">
-                            <Image src={item.image} alt={item.cardName} width={34} height={46} className="object-contain" />
-                          </div>
-                          <div>
-                            <strong className="text-foreground-hitam font-bold block">{item.cardName}</strong>
-                            <span className="text-[11px] text-muted-hitam block font-normal">{item.setName}</span>
-                          </div>
-                        </div>
-                      </td>
-
-                      <td className="py-4 px-6 text-center font-bold text-foreground-hitam text-sm">
-                        {item.totalPop.toLocaleString('id-ID')}
-                      </td>
-
-                      <td className="py-4 px-6 text-center font-black text-amber-600 dark:text-amber-400 bg-amber-500/10">
-                        {item.grade10.toLocaleString('id-ID')}
-                      </td>
-
-                      <td className="py-4 px-6 text-center font-bold text-emerald-600 dark:text-emerald-400">
-                        {item.grade95.toLocaleString('id-ID')}
-                      </td>
-
-                      <td className="py-4 px-6 text-center text-muted-hitam">
-                        {item.grade90.toLocaleString('id-ID')}
-                      </td>
-
-                      <td className="py-4 px-6 text-center text-subtle-hitam">
-                        {item.gradeBelow9.toLocaleString('id-ID')}
-                      </td>
-
-                      <td className="py-4 px-6 text-right font-black text-accent font-sans">
-                        <span className="bg-accent-soft border border-accent-border px-2.5 py-1 rounded-md text-xs">
-                          {item.gemMintRatio}
-                        </span>
-                      </td>
-
+            <>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs sm:text-sm">
+                  <thead>
+                    <tr className="border-b border-line-putih text-[10px] font-bold uppercase tracking-wider text-muted-hitam bg-elevated-putih">
+                      <th className="py-4 px-6">DETAIL KARTU & SET</th>
+                      <th className="py-4 px-6 text-center">TOTAL POP</th>
+                      <th className="py-4 px-6 text-center text-amber-600 dark:text-amber-400">GRADE 10</th>
+                      <th className="py-4 px-6 text-center text-emerald-600 dark:text-emerald-400">GRADE 9.5</th>
+                      <th className="py-4 px-6 text-center text-muted-hitam">GRADE 9.0</th>
+                      <th className="py-4 px-6 text-center text-subtle-hitam">&lt; GRADE 9</th>
+                      <th className="py-4 px-6 text-right">GEM MINT RATIO</th>
                     </tr>
+                  </thead>
+                  <tbody className="divide-y divide-line-putih-soft font-mono">
+                    {paginatedPop.map((item) => (
+                      <tr key={item.id} className="hover:bg-elevated-putih/70 transition-colors">
+
+                        <td className="py-4 px-6 font-sans">
+                          <div className="flex items-center gap-3">
+                            <div className="w-14 h-18 bg-elevated-putih rounded border border-line-putih p-0.5 shrink-0 flex items-center justify-center overflow-hidden">
+                              <Image src={item.image} alt={item.cardName} width={896} height={1200} className="w-full h-auto object-contain rounded-lg" />
+                            </div>
+                            <div>
+                              <strong className="text-foreground-hitam font-bold block">{item.cardName}</strong>
+                              <span className="text-[11px] text-muted-hitam block font-normal">{item.certNumber}</span>
+                              <span className="text-[11px] text-muted-hitam block font-normal">{item.setName}</span>
+                            </div>
+                          </div>
+                        </td>
+
+                        <td className="py-4 px-6 text-center font-bold text-foreground-hitam text-sm">
+                          {item.totalPop.toLocaleString('id-ID')}
+                        </td>
+
+                        <td className="py-4 px-6 text-center font-black text-amber-600 dark:text-amber-400 bg-amber-500/10">
+                          {item.grade10.toLocaleString('id-ID')}
+                        </td>
+
+                        <td className="py-4 px-6 text-center font-bold text-emerald-600 dark:text-emerald-400">
+                          {item.grade95.toLocaleString('id-ID')}
+                        </td>
+
+                        <td className="py-4 px-6 text-center text-muted-hitam">
+                          {item.grade90.toLocaleString('id-ID')}
+                        </td>
+
+                        <td className="py-4 px-6 text-center text-subtle-hitam">
+                          {item.gradeBelow9.toLocaleString('id-ID')}
+                        </td>
+
+                        <td className="py-4 px-6 text-right font-black text-accent font-sans">
+                          <span className="bg-accent-soft border border-accent-border px-2.5 py-1 rounded-md text-xs">
+                            {item.gemMintRatio}
+                          </span>
+                        </td>
+
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Footer Pagination */}
+              <div className="px-6 py-4 bg-elevated-putih border-t border-line-putih flex flex-col sm:flex-row items-center justify-between gap-4 text-xs">
+                <span className="text-muted-hitam">
+                  Menampilkan{' '}
+                  <strong className="text-foreground-hitam font-mono">
+                    {startItemNumber}–{endItemNumber}
+                  </strong>{' '}
+                  dari{' '}
+                  <strong className="text-foreground-hitam font-mono">
+                    {filteredPop.length.toLocaleString('id-ID')}
+                  </strong>{' '}
+                  data Pop Report ({PAGE_SIZE} per halaman)
+                </span>
+
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setCurrentPage((prev) => Math.max(1, prev - 1))}
+                    disabled={safeCurrentPage <= 1}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-card-putih border border-line-putih text-foreground-hitam font-bold disabled:opacity-40 disabled:cursor-not-allowed hover:border-accent transition-colors cursor-pointer"
+                  >
+                    <ChevronLeft className="w-4 h-4" /> Prev
+                  </button>
+
+                  {pageNumbers.map((page) => (
+                    <button
+                      key={page}
+                      type="button"
+                      onClick={() => setCurrentPage(page)}
+                      className={`min-w-[34px] h-8 px-2.5 rounded-xl font-mono font-bold transition-colors cursor-pointer ${page === safeCurrentPage
+                        ? 'bg-accent text-white shadow-xs'
+                        : 'bg-card-putih border border-line-putih text-muted-hitam hover:text-foreground-hitam'
+                        }`}
+                    >
+                      {page}
+                    </button>
                   ))}
-                </tbody>
-              </table>
-            </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setCurrentPage((prev) => Math.min(totalPages, prev + 1))}
+                    disabled={safeCurrentPage >= totalPages}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-card-putih border border-line-putih text-foreground-hitam font-bold disabled:opacity-40 disabled:cursor-not-allowed hover:border-accent transition-colors cursor-pointer"
+                  >
+                    Next <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            </>
           )}
         </div>
 
