@@ -10,6 +10,11 @@ import RegistryCategoryFilter, {
   formatSubTypeLabel,
 } from '@/components/RegistryCategoryFilter';
 import {
+  REGISTRY_MANIPULATE_CONFIG,
+  getManipulatedCollectorCount,
+  getNewcomerEstimatedRank,
+} from '@/data/registryManipulate';
+import {
   Trophy,
   ArrowLeft,
   Loader2,
@@ -21,13 +26,8 @@ import {
   ArrowRight,
   Info,
   ExternalLink,
-  ShieldCheck,
-  CheckCircle2,
 } from 'lucide-react';
 
-// =========================================================================
-// TIPE DATA SESUAI SCHEMA SUPABASE
-// =========================================================================
 interface CollectorRow {
   id: string;
   user_id: string | null;
@@ -41,10 +41,26 @@ interface CollectorRow {
 
 interface CardRegistryRow {
   id: string;
+  set_name: string;
+  card_name: string;
+  card_number: string | null;
   final_grade: number;
   collector_id: string | null;
   points: number;
   tcg_type: string | null;
+}
+
+interface MasterSetRow {
+  set_name?: string | null;
+  name?: string | null;
+  title?: string | null;
+  slug?: string | null;
+  target_total_cards?: number | null;
+  target_cards?: number | null;
+  total_cards?: number | null;
+  card_count?: number | null;
+  tcg_type?: string | null;
+  sub_type?: string | null;
 }
 
 interface LeaderboardItem {
@@ -61,23 +77,58 @@ interface LeaderboardItem {
   avatarBg: string;
 }
 
+function normalizeSetKey(raw: string | null | undefined): string {
+  return (raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_-]+/g, ' ');
+}
+
+function buildCardSlotKey(card: { card_name: string; card_number: string | null }): string {
+  const cleanNum = (card.card_number || '').trim().toLowerCase();
+  if (cleanNum) return `no:${cleanNum}`;
+  return `name:${(card.card_name || '').trim().toLowerCase()}`;
+}
+
+function extractTargetCards(row: MasterSetRow): number {
+  const candidates = [
+    row.target_total_cards,
+    row.target_cards,
+    row.total_cards,
+    row.card_count,
+  ];
+  for (const val of candidates) {
+    const num = Number(val);
+    if (Number.isFinite(num) && num > 0) return num;
+  }
+  return 0;
+}
+
+async function fetchMasterSetsFromSupabase() {
+  const tableCandidates = ['registry_sets', 'master_sets', 'sets'];
+  for (const tableName of tableCandidates) {
+    const res = await supabase.from(tableName).select('*');
+    if (!res.error && Array.isArray(res.data)) {
+      return res.data as MasterSetRow[];
+    }
+  }
+  return [] as MasterSetRow[];
+}
+
 export default function KlasemenPage() {
   const [searchQuery, setSearchQuery] = useState('');
 
-  // State Filter Terpusat (Kategori Utama & Sub-Kategori)
   const [selectedMainCategory, setSelectedMainCategory] = useState<string>('all');
   const [selectedSubCategory, setSelectedSubCategory] = useState<string>('all');
 
-  // State Data Database
   const [loading, setLoading] = useState(true);
   const [collectors, setCollectors] = useState<CollectorRow[]>([]);
   const [cards, setCards] = useState<CardRegistryRow[]>([]);
+  const [masterSets, setMasterSets] = useState<MasterSetRow[]>([]);
   const [productCategories, setProductCategories] = useState<ProductCategoryItem[]>([]);
 
-  // State Autentikasi Pengguna
   const [authUserId, setAuthUserId] = useState<string | null>(null);
 
-  // 1. Fetch Session Pengguna
   useEffect(() => {
     async function checkAuth() {
       const { data } = await supabase.auth.getUser();
@@ -94,26 +145,26 @@ export default function KlasemenPage() {
     };
   }, []);
 
-  // 2. Fetch Data Klasemen & Kategori
   useEffect(() => {
     let isMounted = true;
 
     async function fetchLeaderboardData() {
       setLoading(true);
       try {
-        const [colRes, cardsRes, catRes] = await Promise.all([
+        const [colRes, cardsRes, catRes, setsData] = await Promise.all([
           supabase
             .from('collectors')
             .select('id, user_id, username, display_name, manual_points, sets_completed, badge, avatar_bg'),
           supabase
             .from('card_registry')
-            .select('id, final_grade, collector_id, points, tcg_type')
+            .select('id, set_name, card_name, card_number, final_grade, collector_id, points, tcg_type')
             .eq('is_frozen', false),
           supabase
             .from('product_categories')
             .select('id, name, slug, status, sub_types')
             .eq('status', 'Active')
             .order('name', { ascending: true }),
+          fetchMasterSetsFromSupabase(),
         ]);
 
         if (!isMounted) return;
@@ -126,6 +177,8 @@ export default function KlasemenPage() {
 
         if (catRes.error) console.error('Error categories:', catRes.error.message);
         else setProductCategories((catRes.data as ProductCategoryItem[]) || []);
+
+        setMasterSets(setsData);
       } catch (err) {
         console.error('Unexpected error loading leaderboard:', err);
       } finally {
@@ -139,7 +192,6 @@ export default function KlasemenPage() {
     };
   }, []);
 
-  // Label filter aktif untuk ditampilkan di badge kartu
   const activeFilterLabel = useMemo(() => {
     let catLabel = 'Semua Kategori';
     if (selectedMainCategory !== 'all') {
@@ -164,33 +216,67 @@ export default function KlasemenPage() {
     return `${catLabel} • ${subLabel}`;
   }, [selectedMainCategory, selectedSubCategory, productCategories]);
 
-  // =========================================================================
-  // 3. KALKULASI KLASEMEN BERDASARKAN FILTER KATEGORI & SUB-KATEGORI AKTIF
-  // =========================================================================
   const fullLeaderboard: LeaderboardItem[] = useMemo(() => {
-    const cardStatsByCollector = new Map<string, { cardPoints: number; gemMintCount: number }>();
-
-    cards.forEach((card) => {
-      if (!card.collector_id) return;
-
-      // Filter terpusat: kategori utama & sub-kategori
-      const isMatch = matchItemCategory(
+    const matchingCards = cards.filter((card) =>
+      matchItemCategory(
         card.tcg_type,
         selectedMainCategory,
         selectedSubCategory,
         productCategories
-      );
-      if (!isMatch) return;
+      )
+    );
 
-      const current = cardStatsByCollector.get(card.collector_id) || {
+    const setTargetCountMap = new Map<string, number>();
+
+    masterSets.forEach((row) => {
+      const rawName = row.set_name || row.name || row.title || '';
+      const key = normalizeSetKey(rawName);
+      if (!key) return;
+
+      const catSource = row.sub_type || row.tcg_type || null;
+      if (!matchItemCategory(catSource, selectedMainCategory, selectedSubCategory, productCategories)) {
+        return;
+      }
+
+      const target = extractTargetCards(row);
+      if (target > 0) {
+        setTargetCountMap.set(key, Math.max(setTargetCountMap.get(key) || 0, target));
+      }
+    });
+
+    const collectorSetOwnedMap = new Map<string, Map<string, Set<string>>>();
+    const cardStatsByCollector = new Map<string, { cardPoints: number; gemMintCount: number }>();
+
+    matchingCards.forEach((card) => {
+      const setKey = normalizeSetKey(card.set_name);
+      const slotKey = buildCardSlotKey(card);
+
+      if (setKey && !setTargetCountMap.has(setKey)) {
+        setTargetCountMap.set(setKey, 0);
+      }
+
+      if (!card.collector_id) return;
+
+      const cStats = cardStatsByCollector.get(card.collector_id) || {
         cardPoints: 0,
         gemMintCount: 0,
       };
-      current.cardPoints += Number(card.points || 0);
+      cStats.cardPoints += Number(card.points || 0);
       if (Number(card.final_grade) >= 10) {
-        current.gemMintCount += 1;
+        cStats.gemMintCount += 1;
       }
-      cardStatsByCollector.set(card.collector_id, current);
+      cardStatsByCollector.set(card.collector_id, cStats);
+
+      if (setKey) {
+        if (!collectorSetOwnedMap.has(card.collector_id)) {
+          collectorSetOwnedMap.set(card.collector_id, new Map());
+        }
+        const perSetMap = collectorSetOwnedMap.get(card.collector_id)!;
+        if (!perSetMap.has(setKey)) {
+          perSetMap.set(setKey, new Set());
+        }
+        perSetMap.get(setKey)!.add(slotKey);
+      }
     });
 
     const ranked = collectors
@@ -199,6 +285,17 @@ export default function KlasemenPage() {
         const totalPoints = Number(c.manual_points || 0) + cStats.cardPoints;
         const rawUsername = c.username.replace(/^@/, '');
 
+        let completedSets = 0;
+        const ownedBySet = collectorSetOwnedMap.get(c.id);
+
+        setTargetCountMap.forEach((targetCount, setKey) => {
+          if (targetCount <= 0) return;
+          const ownedCount = ownedBySet?.get(setKey)?.size || 0;
+          if (ownedCount >= targetCount) {
+            completedSets += 1;
+          }
+        });
+
         return {
           id: c.id,
           user_id: c.user_id,
@@ -206,7 +303,7 @@ export default function KlasemenPage() {
           rawUsername,
           displayName: c.display_name,
           totalPoints,
-          completedSets: Number(c.sets_completed || 0),
+          completedSets,
           gemMintCount: cStats.gemMintCount,
           avatarBg: c.avatar_bg || 'from-indigo-500 to-purple-600',
         };
@@ -230,14 +327,10 @@ export default function KlasemenPage() {
         badgeColor,
       };
     });
-  }, [collectors, cards, selectedMainCategory, selectedSubCategory, productCategories]);
+  }, [collectors, cards, masterSets, selectedMainCategory, selectedSubCategory, productCategories]);
 
-  // Top 3 Kolektor untuk Highlight Cards
-  const topThree = useMemo(() => {
-    return fullLeaderboard.slice(0, 3);
-  }, [fullLeaderboard]);
+  const topThree = useMemo(() => fullLeaderboard.slice(0, 3), [fullLeaderboard]);
 
-  // Filter pencarian username / display name
   const filteredLeaderboard = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return fullLeaderboard;
@@ -248,24 +341,31 @@ export default function KlasemenPage() {
     );
   }, [fullLeaderboard, searchQuery]);
 
-  const displayedLeaderboard = useMemo(() => {
-    return filteredLeaderboard.slice(0, 10);
-  }, [filteredLeaderboard]);
+  const displayedLeaderboard = useMemo(() => filteredLeaderboard.slice(0, 10), [filteredLeaderboard]);
 
-  // Row Peringkat Saya: HANYA jika authUserId terautentikasi / user sudah login!
   const currentUserRankData = useMemo(() => {
     if (!authUserId || fullLeaderboard.length === 0) return null;
-    const found = fullLeaderboard.find(
-      (item) => item.user_id === authUserId || item.id === authUserId
-    );
-    return found || null;
+    return fullLeaderboard.find((item) => item.user_id === authUserId || item.id === authUserId) || null;
   }, [fullLeaderboard, authUserId]);
+
+  const manipulatedCollectorTotal = useMemo(
+    () => getManipulatedCollectorCount(collectors.length),
+    [collectors.length]
+  );
+
+  const estimatedNewcomerRank = useMemo(
+    () => getNewcomerEstimatedRank(collectors.length),
+    [collectors.length]
+  );
+
+  const showNewcomerEstimate =
+    REGISTRY_MANIPULATE_CONFIG.enabled &&
+    REGISTRY_MANIPULATE_CONFIG.leaderboard.showGuestOrNewcomerEstimate;
 
   return (
     <div className="bg-surface text-foreground-hitam min-h-screen pt-28 pb-20 transition-colors duration-300">
       <div className="max-w-7xl mx-auto px-6 space-y-10">
 
-        {/* BREADCRUMB & HEADER */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <Link
             href="/set-registry"
@@ -290,10 +390,6 @@ export default function KlasemenPage() {
           </p>
         </div>
 
-        {/* ========================================================================= */}
-        {/* KONTROL FILTER KATEGORI & SUB-KATEGORI TERPUSAT (RegistryCategoryFilter)  */}
-        {/* Dapat diaktifkan / dihapus pada halaman manapun dengan modular & aman      */}
-        {/* ========================================================================= */}
         <RegistryCategoryFilter
           selectedCategory={selectedMainCategory}
           onCategoryChange={setSelectedMainCategory}
@@ -305,9 +401,6 @@ export default function KlasemenPage() {
           searchPlaceholder="Cari username kolektor..."
         />
 
-        {/* ========================================================================= */}
-        {/* TOP 3 CARDS DI BAGIAN PALING ATAS (PODIUM JUARA 1, 2, DAN 3)              */}
-        {/* ========================================================================= */}
         <div className="space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-line-putih-soft pb-3">
             <div className="flex items-center gap-2">
@@ -340,7 +433,6 @@ export default function KlasemenPage() {
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-3 gap-6 items-stretch">
-              {/* KARTU JUARA 2 (PERAK - POSISI KIRI DI DESKTOP) */}
               {topThree[1] && (
                 <div className="order-2 md:order-1 bg-gradient-to-b from-slate-200/50 via-card-putih to-card-putih dark:from-slate-800/40 dark:via-card-hitam dark:to-card-hitam border-2 border-slate-300 dark:border-slate-700 rounded-3xl p-6 flex flex-col justify-between space-y-5 shadow-sm hover:shadow-md transition-all relative overflow-hidden group">
                   <div className="flex items-center justify-between">
@@ -400,7 +492,6 @@ export default function KlasemenPage() {
                 </div>
               )}
 
-              {/* KARTU JUARA 1 (EMAS - TENGAH DI DESKTOP DENGAN ELEVASI LEBIH TINGGI) */}
               {topThree[0] && (
                 <div className="order-1 md:order-2 bg-gradient-to-b from-amber-500/15 via-card-putih to-card-putih dark:from-amber-500/20 dark:via-card-hitam dark:to-card-hitam border-2 border-amber-500/60 rounded-3xl p-6 sm:p-7 flex flex-col justify-between space-y-5 shadow-lg hover:shadow-xl transition-all relative overflow-hidden group md:-translate-y-2">
                   <div className="absolute top-0 right-0 w-32 h-32 bg-amber-500/10 rounded-full blur-2xl pointer-events-none" />
@@ -466,7 +557,6 @@ export default function KlasemenPage() {
                 </div>
               )}
 
-              {/* KARTU JUARA 3 (PERUNGGU - POSISI KANAN DI DESKTOP) */}
               {topThree[2] && (
                 <div className="order-3 bg-gradient-to-b from-amber-700/15 via-card-putih to-card-putih dark:from-amber-700/20 dark:via-card-hitam dark:to-card-hitam border-2 border-amber-700/40 dark:border-amber-700/50 rounded-3xl p-6 flex flex-col justify-between space-y-5 shadow-sm hover:shadow-md transition-all relative overflow-hidden group">
                   <div className="flex items-center justify-between">
@@ -529,9 +619,6 @@ export default function KlasemenPage() {
           )}
         </div>
 
-        {/* ========================================================================= */}
-        {/* TABEL UTAMA (TOP 10 + ROW PERINGKAT SAYA HANYA JIKA SUDAH LOGIN)          */}
-        {/* ========================================================================= */}
         <div className="bg-card-putih border border-line-putih rounded-3xl overflow-hidden shadow-sm">
           <div className="p-6 border-b border-line-putih flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-elevated-putih">
             <div className="flex items-center gap-2">
@@ -539,7 +626,7 @@ export default function KlasemenPage() {
               <h2 className="text-base font-extrabold text-foreground-hitam">Top 10 Peringkat Utama</h2>
             </div>
             <span className="text-xs text-muted-hitam font-mono">
-              Menampilkan {displayedLeaderboard.length} dari {filteredLeaderboard.length} Kolektor
+              Menampilkan {displayedLeaderboard.length} dari {Math.max(filteredLeaderboard.length, manipulatedCollectorTotal)} Kolektor
             </span>
           </div>
 
@@ -577,7 +664,6 @@ export default function KlasemenPage() {
                         </span>
                       </td>
                       <td className="py-4 px-6 font-sans font-bold text-foreground-hitam">
-                        {/* Navigasi Klik Profil ke Halaman Detail Kolektor */}
                         <Link
                           href={`/set-registry/user/${encodeURIComponent(row.rawUsername)}`}
                           className="flex items-center gap-3 group/link hover:text-accent transition-colors"
@@ -611,11 +697,6 @@ export default function KlasemenPage() {
                     </tr>
                   ))}
 
-                  {/* ========================================================================= */}
-                  {/* ROW KHUSUS: PERINGKAT SAYA                                                */}
-                  {/* HANYA MUNCUL KETIKA PENGGUNA SUDAH LOGIN (authUserId terautentikasi)      */}
-                  {/* JIKA BELUM LOGIN: ROW INI OTOMATIS TIDAK DITAMPILKAN SAMA SEKALI          */}
-                  {/* ========================================================================= */}
                   {authUserId && currentUserRankData && (
                     <tr className="bg-red-500/5 dark:bg-red-500/10 border-t-2 border-red-500/30">
                       <td className="py-4 px-6 text-center">
@@ -659,17 +740,48 @@ export default function KlasemenPage() {
                     </tr>
                   )}
 
+                  {showNewcomerEstimate && (!authUserId || !currentUserRankData) && (
+                    <tr className="bg-elevated-putih/80 border-t-2 border-dashed border-line-putih">
+                      <td className="py-4 px-6 text-center">
+                        <span className="inline-flex items-center justify-center px-2.5 py-1 rounded-xl font-extrabold text-xs bg-elevated-putih text-muted-hitam border border-line-putih font-mono">
+                          #{estimatedNewcomerRank}
+                        </span>
+                      </td>
+                      <td className="py-4 px-6 font-sans">
+                        <div className="flex items-center gap-3">
+                          <div className="w-10 h-10 rounded-full bg-elevated-putih border border-line-putih flex items-center justify-center text-xs font-black text-muted-hitam">
+                            ?
+                          </div>
+                          <div>
+                            <span className="block text-sm font-bold text-foreground-hitam">
+                              {authUserId ? 'Posisi Awal Kolektor Anda' : 'Estimasi Posisi Kolektor Baru'}
+                            </span>
+                            <span className="text-[11px] text-subtle-hitam block">
+                              Dari ~{manipulatedCollectorTotal.toLocaleString('id-ID')} kolektor terdaftar di ekosistem ICS
+                            </span>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="py-4 px-6 text-center text-muted-hitam font-mono">0 Set</td>
+                      <td className="py-4 px-6 text-center text-muted-hitam font-mono">0 Kartu</td>
+                      <td className="py-4 px-6 text-right font-mono text-xs font-bold text-muted-hitam">
+                        0 PTS
+                      </td>
+                    </tr>
+                  )}
+
                 </tbody>
               </table>
             </div>
           )}
 
-          {/* Banner Ajakan Login untuk User yang Belum Terautentikasi */}
           {!authUserId && !loading && (
             <div className="p-4 bg-elevated-putih border-t border-line-putih flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-muted-hitam">
               <span className="flex items-center gap-2 text-center sm:text-left">
                 <Info className="w-4 h-4 text-accent shrink-0" />
-                Ingin melihat posisi peringkat portofolio Anda di klasemen nasional?
+                {showNewcomerEstimate
+                  ? `Estimasi awal kolektor baru berada di sekitar peringkat #${estimatedNewcomerRank}. Masuk untuk melihat posisi portofolio Anda.`
+                  : 'Ingin melihat posisi peringkat portofolio Anda di klasemen nasional?'}
               </span>
               <Link
                 href="/login"
@@ -681,7 +793,6 @@ export default function KlasemenPage() {
           )}
         </div>
 
-        {/* SCORING METHODOLOGY EXPLANATION CARD (TETAP UTUH DI BAGIAN BAWAH) */}
         <div className="bg-card-hitam border border-line-hitam rounded-3xl p-6 sm:p-8 space-y-4 shadow-2xl backdrop-blur-md">
           <div className="flex items-center gap-2 text-red-500 font-bold text-xs uppercase tracking-widest">
             <HelpCircle className="w-4 h-4" /> METODOLOGI SKOR REGISTRY ICS

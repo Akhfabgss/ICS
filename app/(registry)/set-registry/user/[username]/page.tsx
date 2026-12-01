@@ -36,7 +36,7 @@ interface PageProps {
 }
 
 // =========================================================================
-// TIPE DATA SESUAI SCHEMA SUPABASE (collectors & card_registry)
+// TIPE DATA SESUAI SCHEMA SUPABASE
 // =========================================================================
 interface CollectorRow {
   id: string;
@@ -75,11 +75,25 @@ interface CardRegistryRow {
   points: number;
 }
 
+interface RegistrySetRow {
+  id: string;
+  name: string;
+  slug: string;
+  category_name: string | null;
+  sub_type: string | null;
+  language: string | null;
+  release_year: number | null;
+  total_cards_in_set: number;
+  banner_image_url: string | null;
+  description: string | null;
+  status: string;
+}
+
 interface UserSetProgress {
   slug: string;
   title: string;
   ownedUnique: number;
-  totalKnownInSet: number;
+  targetTotalCards: number;
   progressPercent: number;
   progressText: string;
   completed: boolean;
@@ -107,10 +121,13 @@ function resolveValidImageUrl(url: string | null | undefined): string {
   try {
     const parsed = new URL(trimmed);
 
-    if (parsed.hostname === 'drive.google.com') {
+    if (parsed.hostname === 'drive.google.com' || parsed.hostname === 'docs.google.com') {
       const match = parsed.pathname.match(/\/file\/d\/([^/]+)/);
-      if (match && match[1]) {
-        return `https://drive.google.com/uc?export=view&id=${match[1]}`;
+      const queryId = parsed.searchParams.get('id');
+      const fileId = match?.[1] || queryId;
+
+      if (fileId) {
+        return `https://lh3.googleusercontent.com/d/${fileId}`;
       }
     }
 
@@ -125,7 +142,33 @@ function resolveValidImageUrl(url: string | null | undefined): string {
 }
 
 function slugifySetName(setName: string): string {
-  return encodeURIComponent(setName.trim().toLowerCase().replace(/[\s_]+/g, '-'));
+  return setName
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+function normalizeSetKey(raw: string | null | undefined): string {
+  return (raw || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function buildCardSlotKey(card: { card_name: string; card_number: string | null }): string {
+  const cleanNum = (card.card_number || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '')
+    .trim();
+  const cleanName = (card.card_name || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+
+  if (cleanNum && cleanName) return `${cleanNum}::${cleanName}`;
+  if (cleanNum) return `no:${cleanNum}`;
+  return `name:${cleanName}`;
 }
 
 function formatJoinDate(dateStr: string | null | undefined): string {
@@ -149,16 +192,14 @@ function UserVaultContent({ params }: PageProps) {
   const [activeTab, setActiveTab] = useState<'collection' | 'sets' | 'card'>('collection');
   const [copied, setCopied] = useState(false);
 
-  // State Auth User yang Sedang Login
   const [currentAuthUserId, setCurrentAuthUserId] = useState<string | null>(null);
 
-  // State Data Database
   const [loading, setLoading] = useState(true);
   const [collector, setCollector] = useState<CollectorRow | null>(null);
   const [allCollectors, setAllCollectors] = useState<CollectorRow[]>([]);
   const [allCards, setAllCards] = useState<CardRegistryRow[]>([]);
+  const [registrySets, setRegistrySets] = useState<RegistrySetRow[]>([]);
 
-  // State Modal Edit Profile
   const [isEditOpen, setIsEditOpen] = useState(false);
   const [editDisplayName, setEditDisplayName] = useState('');
   const [editWhatsappNo, setEditWhatsappNo] = useState('');
@@ -179,7 +220,7 @@ function UserVaultContent({ params }: PageProps) {
     async function fetchUserVaultData() {
       setLoading(true);
       try {
-        const [authRes, collectorsRes, cardsRes] = await Promise.all([
+        const [authRes, collectorsRes, cardsRes, setsRes] = await Promise.all([
           supabase.auth.getUser(),
           supabase
             .from('collectors')
@@ -192,6 +233,11 @@ function UserVaultContent({ params }: PageProps) {
               'id, cert_number, card_name, set_name, card_number, language, tcg_type, final_grade, grade_label, sub_centering, sub_corners, sub_edges, sub_surface, front_image_url, nfc_uid, is_encapsulated, is_frozen, collector_id, points'
             )
             .eq('is_frozen', false),
+          supabase
+            .from('registry_sets')
+            .select(
+              'id, name, slug, category_name, sub_type, language, release_year, total_cards_in_set, banner_image_url, description, status'
+            ),
         ]);
 
         if (!isMounted) return;
@@ -200,12 +246,16 @@ function UserVaultContent({ params }: PageProps) {
 
         const cols = (collectorsRes.data as CollectorRow[]) || [];
         const crds = (cardsRes.data as CardRegistryRow[]) || [];
+        const sts = (setsRes.data as RegistrySetRow[]) || [];
 
         if (collectorsRes.error) {
           console.error('Error fetching collectors:', collectorsRes.error.message);
         }
         if (cardsRes.error) {
           console.error('Error fetching card_registry:', cardsRes.error.message);
+        }
+        if (setsRes.error) {
+          console.error('Error fetching registry_sets:', setsRes.error.message);
         }
 
         const targetLower = usernameParam.toLowerCase();
@@ -220,6 +270,7 @@ function UserVaultContent({ params }: PageProps) {
         setCollector(found);
         setAllCollectors(cols);
         setAllCards(crds);
+        setRegistrySets(sts);
       } catch (err) {
         console.error('Unexpected error loading User Vault:', err);
       } finally {
@@ -233,12 +284,10 @@ function UserVaultContent({ params }: PageProps) {
     };
   }, [usernameParam]);
 
-  // Cek apakah visitor adalah pemilik akun profil ini
   const isOwner = Boolean(
     collector && currentAuthUserId && collector.user_id === currentAuthUserId
   );
 
-  // Buka modal & isi nilai awal dari data collector
   const openEditModal = () => {
     if (!collector) return;
     setEditError(null);
@@ -287,7 +336,6 @@ function UserVaultContent({ params }: PageProps) {
     try {
       let finalAvatarBg = editAvatarBg;
 
-      // 1. Jika user memilih foto baru, unggah ke Google Drive ICS
       if (editAvatarFile) {
         const cleanUsername = collector.username.replace(/^@/, '').trim().toLowerCase();
         const uploadForm = new FormData();
@@ -310,7 +358,6 @@ function UserVaultContent({ params }: PageProps) {
         }
       }
 
-      // 2. Update baris kolektor di tabel public.collectors
       const updatedPayload = {
         display_name: editDisplayName.trim(),
         whatsapp_no: editWhatsappNo.trim() || null,
@@ -331,7 +378,6 @@ function UserVaultContent({ params }: PageProps) {
         return;
       }
 
-      // 3. Sinkronkan state lokal secara instan
       setCollector((prev) => (prev ? { ...prev, ...updatedPayload } : prev));
       setAllCollectors((prev) =>
         prev.map((item) => (item.id === collector.id ? { ...item, ...updatedPayload } : item))
@@ -350,7 +396,6 @@ function UserVaultContent({ params }: PageProps) {
     }
   };
 
-  // Kartu milik kolektor ini di card_registry
   const userCards = useMemo(() => {
     if (!collector) return [];
     return allCards
@@ -358,7 +403,30 @@ function UserVaultContent({ params }: PageProps) {
       .sort((a, b) => Number(b.final_grade || 0) - Number(a.final_grade || 0));
   }, [collector, allCards]);
 
-  // Hitung Peringkat Nasional kolektor ini
+  // Pemetaan master set dari public.registry_sets berdasarkan nama & slug
+  const masterSetByKey = useMemo(() => {
+    const map = new Map<string, { slug: string; name: string; totalCardsInSet: number }>();
+
+    registrySets.forEach((row) => {
+      const target = Number(row.total_cards_in_set || 0);
+      const keys = [normalizeSetKey(row.name), normalizeSetKey(row.slug)].filter(Boolean);
+      const entry = {
+        slug: row.slug || slugifySetName(row.name),
+        name: row.name,
+        totalCardsInSet: target,
+      };
+
+      keys.forEach((k) => {
+        const existing = map.get(k);
+        if (!existing || entry.totalCardsInSet > existing.totalCardsInSet) {
+          map.set(k, entry);
+        }
+      });
+    });
+
+    return map;
+  }, [registrySets]);
+
   const nationalRankInfo = useMemo(() => {
     if (!collector) return { rank: null as number | null, totalPoints: 0 };
 
@@ -385,64 +453,67 @@ function UserVaultContent({ params }: PageProps) {
     };
   }, [collector, allCollectors, allCards]);
 
-  // Hitung Set yang sedang dibangun kolektor ini
+  // Hitung progres set menggunakan target total_cards_in_set dari public.registry_sets
   const activeSets: UserSetProgress[] = useMemo(() => {
     if (!collector || userCards.length === 0) return [];
-
-    const totalVariantsPerSet = new Map<string, Set<string>>();
-    allCards.forEach((c) => {
-      const sName = c.set_name.trim();
-      if (!sName) return;
-      if (!totalVariantsPerSet.has(sName)) {
-        totalVariantsPerSet.set(sName, new Set());
-      }
-      totalVariantsPerSet
-        .get(sName)!
-        .add(`${(c.card_number || '').trim().toLowerCase()}::${c.card_name.trim().toLowerCase()}`);
-    });
 
     const userBySet = new Map<
       string,
       {
+        title: string;
         ownedKeys: Set<string>;
         points: number;
       }
     >();
 
     userCards.forEach((c) => {
-      const sName = c.set_name.trim();
-      if (!sName) return;
-      if (!userBySet.has(sName)) {
-        userBySet.set(sName, { ownedKeys: new Set(), points: 0 });
+      const sName = (c.set_name || '').trim();
+      const sKey = normalizeSetKey(sName);
+      if (!sKey) return;
+
+      if (!userBySet.has(sKey)) {
+        userBySet.set(sKey, { title: sName, ownedKeys: new Set(), points: 0 });
       }
-      const entry = userBySet.get(sName)!;
-      entry.ownedKeys.add(
-        `${(c.card_number || '').trim().toLowerCase()}::${c.card_name.trim().toLowerCase()}`
-      );
+      const entry = userBySet.get(sKey)!;
+      entry.ownedKeys.add(buildCardSlotKey(c));
       entry.points += Number(c.points || 0);
     });
 
     return Array.from(userBySet.entries())
-      .map(([setName, stats]) => {
-        const totalKnown = Math.max(1, totalVariantsPerSet.get(setName)?.size || stats.ownedKeys.size);
+      .map(([setKey, stats]) => {
         const ownedCount = stats.ownedKeys.size;
-        const pct = Math.min(100, Math.round((ownedCount / totalKnown) * 1000) / 10);
+        const matchedMaster = masterSetByKey.get(setKey);
+
+        const targetTotalCards =
+          matchedMaster && matchedMaster.totalCardsInSet > 0
+            ? matchedMaster.totalCardsInSet
+            : Math.max(1, ownedCount);
+
+        const isCompleted = ownedCount >= targetTotalCards;
+        const rawPct = (ownedCount / targetTotalCards) * 100;
+        const pct = isCompleted
+          ? 100
+          : Math.min(99.9, Math.max(0.5, Math.round(rawPct * 10) / 10));
 
         return {
-          slug: slugifySetName(setName),
-          title: setName,
+          slug: encodeURIComponent(matchedMaster?.slug || slugifySetName(stats.title)),
+          title: matchedMaster?.name || stats.title,
           ownedUnique: ownedCount,
-          totalKnownInSet: totalKnown,
+          targetTotalCards,
           progressPercent: pct,
           progressText: `${pct}%`,
-          completed: ownedCount >= totalKnown && totalKnown > 0,
+          completed: isCompleted,
           points: stats.points,
         };
       })
       .sort((a, b) => b.points - a.points || b.progressPercent - a.progressPercent);
-  }, [collector, userCards, allCards]);
+  }, [collector, userCards, masterSetByKey]);
 
-  // Gabungan Data Profil untuk UI
+  const completedSetsCount = useMemo(
+    () => activeSets.filter((s) => s.completed).length,
+    [activeSets]
+  );
+
   const userData = useMemo(() => {
     const cleanHandle = collector
       ? `@${collector.username.replace(/^@/, '')}`
@@ -462,14 +533,14 @@ function UserVaultContent({ params }: PageProps) {
       isTop1: nationalRankInfo.rank === 1,
       totalPoints: `${nationalRankInfo.totalPoints.toLocaleString('id-ID')} PTS`,
       totalSlabs: userCards.length,
-      setsCompleted: collector?.sets_completed || 0,
+      setsCompleted: completedSetsCount,
       bio:
         collector?.bio ||
         'Kolektor resmi terdaftar di database sertifikasi ICS Set Registry.',
       memberCode: collector ? `ICS-${collector.id.slice(0, 8).toUpperCase()}` : 'UNVERIFIED',
       hasActiveNfc,
     };
-  }, [collector, usernameParam, userCards, nationalRankInfo]);
+  }, [collector, usernameParam, userCards, nationalRankInfo, completedSetsCount]);
 
   const handleCopyLink = () => {
     navigator.clipboard.writeText(window.location.href);
@@ -557,10 +628,8 @@ function UserVaultContent({ params }: PageProps) {
 
               <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-8 relative z-10">
 
-                {/* Avatar & User Details */}
                 <div className="flex flex-col sm:flex-row items-start sm:items-center gap-6">
 
-                  {/* Profile Avatar Box */}
                   <div className="relative">
                     <CollectorAvatar
                       avatarBg={userData.avatarBg}
@@ -580,7 +649,6 @@ function UserVaultContent({ params }: PageProps) {
                     )}
                   </div>
 
-                  {/* Identity Info */}
                   <div className="space-y-2">
                     <div className="flex flex-wrap items-center gap-2">
                       <h1 className="text-2xl sm:text-3xl font-extrabold text-foreground-putih flex items-center gap-2">
@@ -612,7 +680,6 @@ function UserVaultContent({ params }: PageProps) {
 
                 </div>
 
-                {/* Score & Rank Cards */}
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 w-full lg:w-auto shrink-0">
                   <div className="bg-elevated-hitam border border-amber-500/40 rounded-2xl p-4 text-center space-y-1">
                     <span className="text-[10px] text-amber-400 uppercase font-mono font-bold block">
@@ -737,9 +804,8 @@ function UserVaultContent({ params }: PageProps) {
               )
             )}
 
-
             {/* ========================================================================= */}
-            {/* 4B. TAB 2: ACTIVE SETS BUILDING (LIVE DARI card_registry)                 */}
+            {/* 4B. TAB 2: ACTIVE SETS BUILDING (TARGET DARI public.registry_sets)       */}
             {/* ========================================================================= */}
             {activeTab === 'sets' && (
               activeSets.length === 0 ? (
@@ -756,11 +822,11 @@ function UserVaultContent({ params }: PageProps) {
                 <div className="space-y-4 animate-fadeIn">
                   {activeSets.map((set) => (
                     <div
-                      key={set.slug}
+                      key={`${set.slug}-${set.title}`}
                       className="bg-card-putih border border-line-putih rounded-2xl p-6 flex flex-col md:flex-row items-start md:items-center justify-between gap-6 shadow-sm"
                     >
                       <div className="space-y-2 flex-1 w-full">
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           {set.completed ? (
                             <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-500/15 border border-emerald-500/30 px-2.5 py-0.5 rounded-md flex items-center gap-1">
                               <CheckCircle2 className="w-3 h-3" /> SET COMPLETE (100%)
@@ -771,7 +837,7 @@ function UserVaultContent({ params }: PageProps) {
                             </span>
                           )}
                           <span className="text-xs font-mono text-subtle-hitam">
-                            • {set.ownedUnique}/{set.totalKnownInSet} Varian Terdata
+                            • {set.ownedUnique}/{set.targetTotalCards} Kartu Terdata
                           </span>
                         </div>
 
@@ -779,7 +845,7 @@ function UserVaultContent({ params }: PageProps) {
 
                         <div className="w-full max-w-xl bg-elevated-putih border border-line-putih-soft h-2.5 rounded-full overflow-hidden">
                           <div
-                            className={`h-full rounded-full ${set.completed ? 'bg-emerald-500' : 'bg-red-600'}`}
+                            className={`h-full rounded-full transition-all ${set.completed ? 'bg-emerald-500' : 'bg-red-600'}`}
                             style={{ width: `${set.progressPercent}%` }}
                           />
                         </div>
@@ -864,7 +930,6 @@ function UserVaultContent({ params }: PageProps) {
       {isEditOpen && isOwner && collector && (
         <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-card-putih border border-line-putih rounded-3xl w-full max-w-lg p-6 sm:p-8 shadow-2xl space-y-5 relative my-8 animate-fadeIn">
-            {/* Modal Header */}
             <div className="flex items-center justify-between border-b border-line-putih-soft pb-4">
               <div>
                 <h2 className="text-lg font-extrabold text-foreground-hitam">
@@ -885,7 +950,6 @@ function UserVaultContent({ params }: PageProps) {
               </button>
             </div>
 
-            {/* Alerts */}
             {editError && (
               <div className="bg-red-500/10 border border-red-500/30 rounded-xl p-3 flex items-start gap-2 text-xs text-red-600 dark:text-red-400">
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -900,9 +964,7 @@ function UserVaultContent({ params }: PageProps) {
               </div>
             )}
 
-            {/* Form Edit */}
             <form onSubmit={handleSaveProfile} className="space-y-4">
-              {/* Avatar Upload / Gradient Picker */}
               <div className="bg-elevated-putih border border-line-putih-soft rounded-2xl p-4 flex flex-col sm:flex-row items-center gap-4">
                 <div className="relative shrink-0">
                   {editAvatarPreview ? (
@@ -974,7 +1036,6 @@ function UserVaultContent({ params }: PageProps) {
                 </div>
               </div>
 
-              {/* Display Name */}
               <div className="space-y-1.5">
                 <label className="text-xs font-bold text-foreground-hitam block">
                   Nama Tampilan / Vault <span className="text-red-500">*</span>
@@ -992,7 +1053,6 @@ function UserVaultContent({ params }: PageProps) {
                 </div>
               </div>
 
-              {/* WhatsApp & Lokasi */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1.5">
                   <label className="text-xs font-bold text-foreground-hitam block">
@@ -1027,7 +1087,6 @@ function UserVaultContent({ params }: PageProps) {
                 </div>
               </div>
 
-              {/* Bio */}
               <div className="space-y-1.5">
                 <label className="text-xs font-bold text-foreground-hitam block">
                   Bio Kolektor
@@ -1044,7 +1103,6 @@ function UserVaultContent({ params }: PageProps) {
                 </div>
               </div>
 
-              {/* Action Buttons */}
               <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-line-putih-soft">
                 <button
                   type="button"

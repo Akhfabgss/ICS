@@ -286,10 +286,10 @@ function CheckIcsDetailContent() {
                         activeTab === 'front' ? certData.front_image_url : certData.back_image_url
                       )}
                       alt={certData.card_name}
-                      width={320}
-                      height={460}
+                      width={717}
+                      height={1210}
                       unoptimized
-                      className="object-contain max-h-full drop-shadow-2xl group-hover:scale-[1.03] transition-transform duration-300"
+                      className="object-contain h-[90%] w-auto drop-shadow-2xl group-hover:scale-[1.03] transition-transform duration-300"
                     />
 
                     <div className="absolute bottom-3 left-3 right-3 bg-elevated-hitam/90 backdrop-blur-md border border-line-hitam rounded-xl p-2.5 flex items-center justify-between text-[11px]">

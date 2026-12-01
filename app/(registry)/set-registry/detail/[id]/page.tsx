@@ -87,19 +87,20 @@ function resolveValidImageUrl(url: string | null | undefined): string {
   try {
     const parsed = new URL(trimmed);
 
-    if (parsed.hostname === 'drive.google.com') {
+    if (parsed.hostname === 'drive.google.com' || parsed.hostname === 'docs.google.com') {
       const match = parsed.pathname.match(/\/file\/d\/([^/]+)/);
-      if (match && match[1]) {
-        return `https://drive.google.com/uc?export=view&id=${match[1]}`;
+      const queryId = parsed.searchParams.get('id');
+      const fileId = match?.[1] || queryId;
+
+      if (fileId) {
+        return `https://lh3.googleusercontent.com/d/${fileId}`;
       }
     }
 
     if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
       return trimmed;
     }
-  } catch {
-    // Fallback jika bukan URL valid
-  }
+  } catch {}
 
   return FALLBACK_CARD_IMAGE;
 }

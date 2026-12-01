@@ -9,6 +9,10 @@ import RegistryCategoryFilter, {
   matchItemCategory,
 } from '@/components/RegistryCategoryFilter';
 import {
+  REGISTRY_MANIPULATE_CONFIG,
+  getEffectiveOffsets,
+} from '@/data/registryManipulate';
+import {
   BarChart3,
   ArrowLeft,
   Loader2,
@@ -70,17 +74,20 @@ function resolveValidImageUrl(url: string | null | undefined): string {
   try {
     const parsed = new URL(trimmed);
 
-    if (parsed.hostname === 'drive.google.com') {
+    if (parsed.hostname === 'drive.google.com' || parsed.hostname === 'docs.google.com') {
       const match = parsed.pathname.match(/\/file\/d\/([^/]+)/);
-      if (match && match[1]) {
-        return `https://drive.google.com/uc?export=view&id=${match[1]}`;
+      const queryId = parsed.searchParams.get('id');
+      const fileId = match?.[1] || queryId;
+
+      if (fileId) {
+        return `https://lh3.googleusercontent.com/d/${fileId}`;
       }
     }
 
     if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
       return trimmed;
     }
-  } catch { }
+  } catch {}
 
   return FALLBACK_CARD_IMAGE;
 }
@@ -103,6 +110,12 @@ export default function PopReportPage() {
   const [loading, setLoading] = useState(true);
   const [cards, setCards] = useState<CardRegistryRow[]>([]);
   const [categories, setCategories] = useState<ProductCategoryItem[]>([]);
+
+  const tableManipulate = REGISTRY_MANIPULATE_CONFIG.popReportTable ?? {
+    loadingLoopWhenExhausted: false,
+    fakeTotalPages: 0,
+  };
+  const isManipulateEnabled = REGISTRY_MANIPULATE_CONFIG.enabled;
 
   useEffect(() => {
     let isMounted = true;
@@ -150,26 +163,17 @@ export default function PopReportPage() {
   }, []);
 
   // =========================================================================
-  // 1. STATS OVERVIEW GLOBAL (DENGAN MANIPULASI OFFSET AWAL / BOOTSTRAP)
+  // 1. STATS OVERVIEW GLOBAL (TERPUSAT DI registryManipulate.ts)
   // =========================================================================
   const globalStats = useMemo(() => {
+    const offsets = getEffectiveOffsets();
     const realTotalGraded = cards.length;
     const realTotalGemMint10 = cards.filter((c) => Number(c.final_grade) >= 10).length;
     const realTotalSets = new Set(cards.map((c) => c.set_name.trim()).filter(Boolean)).size;
 
-    // =========================================================================
-    // PANDUAN KODE MANIPULASI AWAL STATISTIK POP REPORT:
-    // Saat ini platform masih baru, kita beri nilai offset awal supaya terlihat ramai.
-    // Nanti jika platform sudah berkembang dan data sudah organik, ubah semua nilai
-    // di bawah ini menjadi 0 agar kembali 100% murni menghitung data asli database.
-    // =========================================================================
-    const INITIAL_GRADED_OFFSET = 1200;  // Ubah jadi 0 jika ingin murni dari database
-    const INITIAL_GEM10_OFFSET = 450;    // Ubah jadi 0 jika ingin murni dari database
-    const INITIAL_SETS_OFFSET = 45;      // Ubah jadi 0 jika ingin murni dari database
-
-    const totalGraded = realTotalGraded + INITIAL_GRADED_OFFSET;
-    const totalGemMint10 = realTotalGemMint10 + INITIAL_GEM10_OFFSET;
-    const totalSets = realTotalSets + INITIAL_SETS_OFFSET;
+    const totalGraded = realTotalGraded + offsets.totalSlabs;
+    const totalGemMint10 = realTotalGemMint10 + offsets.gemMint10Cards;
+    const totalSets = realTotalSets + offsets.officialSets;
 
     const ratioGemMint10 =
       totalGraded > 0 ? `${((totalGemMint10 / totalGraded) * 100).toFixed(1)}%` : '0.0%';
@@ -183,7 +187,7 @@ export default function PopReportPage() {
   }, [cards]);
 
   // =========================================================================
-  // 2. AGREGASI POP REPORT PER KARTU & SET
+  // 2. AGREGASI POP REPORT PER KARTU & SET (DATA REAL)
   // =========================================================================
   const popData: PopReportItem[] = useMemo(() => {
     const grouped = new Map<
@@ -289,24 +293,55 @@ export default function PopReportPage() {
     setCurrentPage(1);
   }, [searchQuery, selectedCategory, selectedSubType]);
 
-  const totalPages = Math.max(1, Math.ceil(filteredPop.length / PAGE_SIZE));
+  const realTotalPages = Math.max(1, Math.ceil(filteredPop.length / PAGE_SIZE));
+  const totalPages =
+    isManipulateEnabled && tableManipulate.fakeTotalPages > 0
+      ? Math.max(realTotalPages, tableManipulate.fakeTotalPages)
+      : realTotalPages;
+
   const safeCurrentPage = Math.min(currentPage, totalPages);
+
+  // Cek apakah halaman saat ini sudah melewati data real yang ada
+  const isBeyondRealData =
+    !loading &&
+    filteredPop.length > 0 &&
+    (safeCurrentPage - 1) * PAGE_SIZE >= filteredPop.length;
+
+  const isExhaustedLoadingLoop =
+    isManipulateEnabled &&
+    tableManipulate.loadingLoopWhenExhausted &&
+    isBeyondRealData;
 
   const paginatedPop = useMemo(() => {
     const startIndex = (safeCurrentPage - 1) * PAGE_SIZE;
     return filteredPop.slice(startIndex, startIndex + PAGE_SIZE);
   }, [filteredPop, safeCurrentPage]);
 
-  const pageNumbers = useMemo(() => {
-    const pages: number[] = [];
-    for (let i = 1; i <= totalPages; i += 1) {
-      pages.push(i);
+  const visiblePageNumbers = useMemo(() => {
+    if (totalPages <= 7) {
+      return Array.from({ length: totalPages }, (_, i) => i + 1);
     }
-    return pages;
-  }, [totalPages]);
+    const pages = new Set<number>([1, totalPages]);
+    for (let p = safeCurrentPage - 1; p <= safeCurrentPage + 1; p += 1) {
+      if (p > 1 && p < totalPages) pages.add(p);
+    }
+    if (safeCurrentPage <= 3) {
+      pages.add(2);
+      pages.add(3);
+      pages.add(4);
+    }
+    if (safeCurrentPage >= totalPages - 2) {
+      pages.add(totalPages - 1);
+      pages.add(totalPages - 2);
+      pages.add(totalPages - 3);
+    }
+    return Array.from(pages).sort((a, b) => a - b);
+  }, [totalPages, safeCurrentPage]);
 
   const startItemNumber = filteredPop.length === 0 ? 0 : (safeCurrentPage - 1) * PAGE_SIZE + 1;
   const endItemNumber = Math.min(safeCurrentPage * PAGE_SIZE, filteredPop.length);
+
+  const showPaginationTotal = REGISTRY_MANIPULATE_CONFIG.visibility.showPopReportPaginationTotal;
 
   return (
     <div className="bg-surface text-foreground-hitam min-h-screen pt-28 pb-20 transition-colors duration-300">
@@ -344,7 +379,7 @@ export default function PopReportPage() {
         </div>
 
         {/* ========================================================================= */}
-        {/* 2. STATS OVERVIEW CARDS (DENGAN OFFSET AWAL & PANDUAN KODE DINAMIS)       */}
+        {/* 2. STATS OVERVIEW CARDS (TERPUSAT DI registryManipulate.ts)             */}
         {/* ========================================================================= */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
           <div className="bg-card-hitam border border-line-hitam rounded-2xl p-5 text-center space-y-1 shadow-xl backdrop-blur-md">
@@ -365,7 +400,7 @@ export default function PopReportPage() {
             <span className="text-2xl sm:text-3xl font-black text-emerald-400 font-mono">
               {loading ? '...' : globalStats.ratioGemMint10}
             </span>
-            <span className="text-[11px] text-muted-putih block uppercase font-medium">RATIO POPULATION 10</span>
+            <span className="text-[11px] text-muted-hitam block uppercase font-medium">RATIO POPULATION 10</span>
           </div>
 
           <div className="bg-card-hitam border border-line-hitam rounded-2xl p-5 text-center space-y-1 shadow-xl backdrop-blur-md">
@@ -392,13 +427,23 @@ export default function PopReportPage() {
         />
 
         {/* ========================================================================= */}
-        {/* 4. POPULATION REPORT TABLE + PAGINATION (20 ITEM / HALAMAN)              */}
+        {/* 4. POPULATION REPORT TABLE + PAGINATION                                   */}
         {/* ========================================================================= */}
         <div className="bg-card-putih border border-line-putih rounded-3xl overflow-hidden shadow-sm">
-          {loading ? (
-            <div className="py-16 flex flex-col items-center justify-center text-muted-hitam gap-2">
-              <Loader2 className="w-6 h-6 animate-spin text-accent" />
-              <span className="text-xs">Menghitung sensus populasi kartu dari database...</span>
+          {loading || isExhaustedLoadingLoop ? (
+            <div className="py-20 flex flex-col items-center justify-center text-muted-hitam gap-3 px-4">
+              <Loader2 className="w-7 h-7 animate-spin text-accent" />
+              <span className="text-xs font-medium">
+                Memuat data sensus populasi kartu berikutnya...
+              </span>
+              <div className="w-full max-w-2xl space-y-2 pt-4">
+                {[1, 2, 3, 4].map((skeletonIdx) => (
+                  <div
+                    key={skeletonIdx}
+                    className="h-12 rounded-2xl bg-elevated-putih border border-line-putih-soft animate-pulse"
+                  />
+                ))}
+              </div>
             </div>
           ) : filteredPop.length === 0 ? (
             <div className="py-16 text-center space-y-2 px-4">
@@ -471,56 +516,79 @@ export default function PopReportPage() {
                   </tbody>
                 </table>
               </div>
-
-              {/* Footer Pagination */}
-              <div className="px-6 py-4 bg-elevated-putih border-t border-line-putih flex flex-col sm:flex-row items-center justify-between gap-4 text-xs">
-                <span className="text-muted-hitam">
-                  Menampilkan{' '}
-                  <strong className="text-foreground-hitam font-mono">
-                    {startItemNumber}–{endItemNumber}
-                  </strong>{' '}
-                  dari{' '}
-                  <strong className="text-foreground-hitam font-mono">
-                    {filteredPop.length.toLocaleString('id-ID')}
-                  </strong>{' '}
-                  data Pop Report ({PAGE_SIZE} per halaman)
-                </span>
-
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setCurrentPage((prev) => Math.max(1, prev - 1))}
-                    disabled={safeCurrentPage <= 1}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-card-putih border border-line-putih text-foreground-hitam font-bold disabled:opacity-40 disabled:cursor-not-allowed hover:border-accent transition-colors cursor-pointer"
-                  >
-                    <ChevronLeft className="w-4 h-4" /> Prev
-                  </button>
-
-                  {pageNumbers.map((page) => (
-                    <button
-                      key={page}
-                      type="button"
-                      onClick={() => setCurrentPage(page)}
-                      className={`min-w-[34px] h-8 px-2.5 rounded-xl font-mono font-bold transition-colors cursor-pointer ${page === safeCurrentPage
-                        ? 'bg-accent text-white shadow-xs'
-                        : 'bg-card-putih border border-line-putih text-muted-hitam hover:text-foreground-hitam'
-                        }`}
-                    >
-                      {page}
-                    </button>
-                  ))}
-
-                  <button
-                    type="button"
-                    onClick={() => setCurrentPage((prev) => Math.min(totalPages, prev + 1))}
-                    disabled={safeCurrentPage >= totalPages}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-card-putih border border-line-putih text-foreground-hitam font-bold disabled:opacity-40 disabled:cursor-not-allowed hover:border-accent transition-colors cursor-pointer"
-                  >
-                    Next <ChevronRight className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
             </>
+          )}
+
+          {/* Footer Pagination tetap bisa dipakai untuk kembali ke Prev / halaman sebelumnya */}
+          {!loading && filteredPop.length > 0 && (
+            <div className="px-6 py-4 bg-elevated-putih border-t border-line-putih flex flex-col sm:flex-row items-center justify-between gap-4 text-xs">
+              <span className="text-muted-hitam">
+                {showPaginationTotal ? (
+                  <>
+                    Menampilkan{' '}
+                    <strong className="text-foreground-hitam font-mono">
+                      {startItemNumber}–{endItemNumber}
+                    </strong>{' '}
+                    dari{' '}
+                    <strong className="text-foreground-hitam font-mono">
+                      {filteredPop.length.toLocaleString('id-ID')}
+                    </strong>{' '}
+                    data Pop Report ({PAGE_SIZE} per halaman)
+                  </>
+                ) : (
+                  <>
+                    Halaman{' '}
+                    <strong className="text-foreground-hitam font-mono">
+                      {safeCurrentPage}
+                    </strong>{' '}
+                    ({PAGE_SIZE} per halaman)
+                  </>
+                )}
+              </span>
+
+              <div className="flex items-center gap-1.5 flex-wrap justify-center">
+                <button
+                  type="button"
+                  onClick={() => setCurrentPage((prev) => Math.max(1, prev - 1))}
+                  disabled={safeCurrentPage <= 1}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-card-putih border border-line-putih text-foreground-hitam font-bold disabled:opacity-40 disabled:cursor-not-allowed hover:border-accent transition-colors cursor-pointer"
+                >
+                  <ChevronLeft className="w-4 h-4" /> Prev
+                </button>
+
+                {visiblePageNumbers.map((page, index) => {
+                  const prevPage = index > 0 ? visiblePageNumbers[index - 1] : null;
+                  const showEllipsis = prevPage !== null && page - prevPage > 1;
+
+                  return (
+                    <div key={page} className="inline-flex items-center gap-1.5">
+                      {showEllipsis && (
+                        <span className="px-1.5 text-muted-hitam font-mono select-none">...</span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setCurrentPage(page)}
+                        className={`min-w-[34px] h-8 px-2.5 rounded-xl font-mono font-bold transition-colors cursor-pointer ${page === safeCurrentPage
+                          ? 'bg-accent text-white shadow-xs'
+                          : 'bg-card-putih border border-line-putih text-muted-hitam hover:text-foreground-hitam'
+                          }`}
+                      >
+                        {page}
+                      </button>
+                    </div>
+                  );
+                })}
+
+                <button
+                  type="button"
+                  onClick={() => setCurrentPage((prev) => Math.min(totalPages, prev + 1))}
+                  disabled={safeCurrentPage >= totalPages}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-card-putih border border-line-putih text-foreground-hitam font-bold disabled:opacity-40 disabled:cursor-not-allowed hover:border-accent transition-colors cursor-pointer"
+                >
+                  Next <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
           )}
         </div>
 

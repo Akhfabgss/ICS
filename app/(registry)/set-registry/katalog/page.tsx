@@ -8,8 +8,11 @@ import RegistryCategoryFilter, {
   type ProductCategoryItem,
 } from '@/components/RegistryCategoryFilter';
 import {
+  REGISTRY_MANIPULATE_CONFIG,
+  getEffectiveOffsets,
+} from '@/data/registryManipulate';
+import {
   Layers,
-  Search,
   ArrowRight,
   Trophy,
   ShieldCheck,
@@ -84,17 +87,20 @@ function resolveValidImageUrl(url: string | null | undefined): string {
   try {
     const parsed = new URL(trimmed);
 
-    if (parsed.hostname === 'drive.google.com') {
+    if (parsed.hostname === 'drive.google.com' || parsed.hostname === 'docs.google.com') {
       const match = parsed.pathname.match(/\/file\/d\/([^/]+)/);
-      if (match && match[1]) {
-        return `https://drive.google.com/uc?export=view&id=${match[1]}`;
+      const queryId = parsed.searchParams.get('id');
+      const fileId = match?.[1] || queryId;
+
+      if (fileId) {
+        return `https://lh3.googleusercontent.com/d/${fileId}`;
       }
     }
 
     if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
       return trimmed;
     }
-  } catch { }
+  } catch {}
 
   return FALLBACK_CARD_IMAGE;
 }
@@ -183,9 +189,12 @@ export default function CatalogPage() {
   }, []);
 
   // =========================================================================
-  // AGREGASI MURNI Dari sub_types DATABASE + STATISTIK card_registry
+  // AGREGASI DARI sub_types DATABASE + STATISTIK card_registry + MANIPULASI
   // =========================================================================
   const catalogData: MainCategory[] = useMemo(() => {
+    const offsets = getEffectiveOffsets();
+    const isManipulated = REGISTRY_MANIPULATE_CONFIG.enabled;
+
     const statsBySubType = new Map<
       string,
       {
@@ -223,17 +232,45 @@ export default function CatalogPage() {
       }
     });
 
+    // Bobot distribusi agar total seri, slab, dan Gem 10 per sub-tipe selaras dengan offset global
+    const subTypeWeights: Record<string, { slabs: number; sets: number; gem10: number }> = {
+      POKEMON: { slabs: 0.42, sets: 0.36, gem10: 0.44 },
+      ONE_PIECE: { slabs: 0.28, sets: 0.26, gem10: 0.28 },
+      YU_GI_OH: { slabs: 0.14, sets: 0.18, gem10: 0.13 },
+      MAGIC_THE_GATHERING: { slabs: 0.08, sets: 0.1, gem10: 0.08 },
+      DIGIMON: { slabs: 0.04, sets: 0.05, gem10: 0.04 },
+      WEISS_SCHWARZ: { slabs: 0.04, sets: 0.03, gem10: 0.03 },
+    };
+
     return categories.map((cat, idx) => {
       const theme = getCategoryTheme(cat.slug, idx);
       const subTypesList = Array.isArray(cat.sub_types) ? cat.sub_types : [];
+      const activeSubTypesCount = Math.max(1, subTypesList.length);
 
       const subCategories: SubCategoryItem[] = subTypesList.map((rawSub) => {
         const upperKey = rawSub.trim().toUpperCase();
         const metric = statsBySubType.get(upperKey);
 
-        const registeredSlabs = metric ? metric.slabsCount : 0;
-        const gemMint10 = metric ? metric.gemMint10Count : 0;
-        const totalSets = metric ? metric.uniqueSets.size : 0;
+        const realSlabs = metric ? metric.slabsCount : 0;
+        const realGemMint10 = metric ? metric.gemMint10Count : 0;
+        const realSets = metric ? metric.uniqueSets.size : 0;
+
+        const customWeight = subTypeWeights[upperKey];
+        const fallbackWeight = 1 / activeSubTypesCount;
+
+        const extraSlabs = isManipulated
+          ? Math.round(offsets.totalSlabs * (customWeight ? customWeight.slabs : fallbackWeight))
+          : 0;
+        const extraSets = isManipulated
+          ? Math.max(1, Math.round(offsets.officialSets * (customWeight ? customWeight.sets : fallbackWeight)))
+          : 0;
+        const extraGem10 = isManipulated
+          ? Math.round(offsets.gemMint10Cards * (customWeight ? customWeight.gem10 : fallbackWeight))
+          : 0;
+
+        const registeredSlabs = realSlabs + extraSlabs;
+        const gemMint10 = realGemMint10 + extraGem10;
+        const totalSets = realSets + extraSets;
 
         const badge =
           registeredSlabs >= 50
@@ -249,7 +286,7 @@ export default function CatalogPage() {
           slug: slugify(upperKey),
           code: upperKey,
           rawCode: upperKey,
-          name: formatSubTypeLabel(upperKey), // Diambil otomatis dari string sub_types database
+          name: formatSubTypeLabel(upperKey),
           totalSets,
           registeredSlabs,
           gemMint10,
@@ -288,6 +325,9 @@ export default function CatalogPage() {
       }))
       .filter((cat) => cat.subCategories.length > 0);
   }, [catalogData, selectedCategory, selectedSubType, searchQuery]);
+
+  const { showCatalogSubTypeSetCount, showCatalogSubTypeSlabCount } =
+    REGISTRY_MANIPULATE_CONFIG.visibility;
 
   return (
     <div className="bg-surface text-foreground-hitam min-h-screen pt-28 md:pt-52 pb-20 transition-colors duration-300">
@@ -395,7 +435,9 @@ export default function CatalogPage() {
                           <div className="space-y-1 px-1">
                             <div className="flex items-center justify-between text-[11px] font-mono text-subtle-hitam">
                               <span>{category.title}</span>
-                              <span>{sub.totalSets} Seri / Set</span>
+                              {showCatalogSubTypeSetCount && (
+                                <span>{sub.totalSets.toLocaleString('id-ID')} Seri / Set</span>
+                              )}
                             </div>
                             <h3 className="text-base font-extrabold text-foreground-hitam group-hover:text-accent transition-colors line-clamp-2 leading-snug">
                               {sub.name}
@@ -404,19 +446,28 @@ export default function CatalogPage() {
                         </div>
 
                         <div className="space-y-3 pt-2 border-t border-line-putih-soft px-1">
-                          <div className="flex items-center justify-between text-[11px] font-mono">
-                            <span className="text-muted-hitam flex items-center gap-1">
-                              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                              <strong className="text-foreground-hitam">
-                                {sub.registeredSlabs.toLocaleString('id-ID')}
-                              </strong>{' '}
-                              Slabs
-                            </span>
-                            <span className="text-amber-600 dark:text-amber-400 flex items-center gap-1 font-bold">
-                              <Trophy className="w-3.5 h-3.5" />
-                              {sub.gemMint10.toLocaleString('id-ID')} Gem 10
-                            </span>
-                          </div>
+                          {(showCatalogSubTypeSlabCount || REGISTRY_MANIPULATE_CONFIG.enabled) && (
+                            <div className="flex items-center justify-between text-[11px] font-mono">
+                              {showCatalogSubTypeSlabCount ? (
+                                <span className="text-muted-hitam flex items-center gap-1">
+                                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                                  <strong className="text-foreground-hitam">
+                                    {sub.registeredSlabs.toLocaleString('id-ID')}
+                                  </strong>{' '}
+                                  Slabs
+                                </span>
+                              ) : (
+                                <span className="text-muted-hitam flex items-center gap-1">
+                                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                                  <strong className="text-foreground-hitam">Terverifikasi</strong>
+                                </span>
+                              )}
+                              <span className="text-amber-600 dark:text-amber-400 flex items-center gap-1 font-bold">
+                                <Trophy className="w-3.5 h-3.5" />
+                                {sub.gemMint10.toLocaleString('id-ID')} Gem 10
+                              </span>
+                            </div>
+                          )}
 
                           <div className="w-full py-2 px-3 rounded-xl bg-elevated-putih group-hover:bg-red-600 text-foreground-hitam group-hover:text-white text-xs font-bold flex items-center justify-between transition-colors">
                             <span>Jelajahi Sub-Kategori</span>

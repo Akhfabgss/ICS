@@ -18,7 +18,7 @@ export default function CheckIcsPage() {
   const goToCertPage = (rawCode: string) => {
     const formattedCode = rawCode.trim().toUpperCase();
     if (!formattedCode) return;
-    router.push(`/check-ics/${encodeURIComponent(formattedCode)}`);
+    router.push(`/set-registry/check-ics/${encodeURIComponent(formattedCode)}`);
   };
 
   const handleSubmit = (e: React.FormEvent) => {

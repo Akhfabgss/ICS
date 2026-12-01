@@ -10,6 +10,11 @@ import RegistryCategoryFilter, {
   matchItemCategory,
 } from '@/components/RegistryCategoryFilter';
 import {
+  REGISTRY_MANIPULATE_CONFIG,
+  getEffectiveOffsets,
+  getManipulatedCollectorCount,
+} from '@/data/registryManipulate';
+import {
   Trophy,
   Search,
   Layers,
@@ -124,17 +129,20 @@ function resolveValidImageUrl(url: string | null | undefined): string {
   try {
     const parsed = new URL(trimmed);
 
-    if (parsed.hostname === 'drive.google.com') {
+    if (parsed.hostname === 'drive.google.com' || parsed.hostname === 'docs.google.com') {
       const match = parsed.pathname.match(/\/file\/d\/([^/]+)/);
-      if (match && match[1]) {
-        return `https://drive.google.com/thumbnail?id=${match[1]}&sz=w800`;
+      const queryId = parsed.searchParams.get('id');
+      const fileId = match?.[1] || queryId;
+
+      if (fileId) {
+        return `https://lh3.googleusercontent.com/d/${fileId}`;
       }
     }
 
     if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
       return trimmed;
     }
-  } catch { }
+  } catch {}
 
   return FALLBACK_CARD_IMAGE;
 }
@@ -216,30 +224,21 @@ export default function SetRegistryHomePage() {
   }, [collectors]);
 
   // =========================================================================
-  // 1. KALKULASI STATS OVERVIEW (DENGAN MANIPULASI OFFSET AWAL & PANDUAN DINAMIS)
+  // 1. KALKULASI STATS OVERVIEW (TERPUSAT DI registryManipulate.ts)
   // =========================================================================
   const stats = useMemo(() => {
+    const offsets = getEffectiveOffsets();
     const realTotalSlabs = cards.length;
     const realUniqueSets = new Set(cards.map((c) => c.set_name.trim()).filter(Boolean)).size;
-    const realTotalCollectors = collectors.length;
 
-    // =========================================================================
-    // PANDUAN KODE MANIPULASI AWAL / BOOTSTRAP STATISTIK:
-    // Saat ini platform masih baru, kita beri nilai offset awal supaya terlihat ramai.
-    // Nanti jika platform sudah berkembang dan data sudah organik, ubah semua nilai
-    // di bawah ini menjadi 0 (atau hapus variabel offset-nya) agar kembali 100% murni dinamis.
-    // =========================================================================
-    const INITIAL_SLAB_OFFSET = 1200;      // Ubah jadi 0 jika ingin murni dari database
-    const INITIAL_SET_OFFSET = 45;         // Ubah jadi 0 jika ingin murni dari database
-    const INITIAL_COLLECTOR_OFFSET = 130;   // Ubah jadi 0 jika ingin murni dari database
-
-    const totalSlabs = realTotalSlabs + INITIAL_SLAB_OFFSET;
-    const uniqueSets = realUniqueSets + INITIAL_SET_OFFSET;
-    const totalCollectors = realTotalCollectors + INITIAL_COLLECTOR_OFFSET;
+    const totalSlabs = realTotalSlabs + offsets.totalSlabs;
+    const uniqueSets = realUniqueSets + offsets.officialSets;
+    const totalCollectors = getManipulatedCollectorCount(collectors.length);
 
     const verifiedCount = cards.filter((c) => c.is_encapsulated || Boolean(c.nfc_uid)).length;
+    const verifiedTotal = verifiedCount + offsets.verifiedSlabs;
     const verifiedPercentage =
-      totalSlabs > 0 ? (((verifiedCount + INITIAL_SLAB_OFFSET) / totalSlabs) * 100).toFixed(1) : '100.0';
+      totalSlabs > 0 ? Math.min(100, (verifiedTotal / totalSlabs) * 100).toFixed(1) : '100.0';
 
     return {
       totalSlabs,
@@ -308,9 +307,12 @@ export default function SetRegistryHomePage() {
   }, [collectors, cards]);
 
   // =========================================================================
-  // 3. AGREGASI SET TCG POPULER & DAFTAR KATEGORI DINAMIS DARI DATABASE
+  // 3. AGREGASI SET TCG POPULER (SELARAS DENGAN MANIPULASI SLAB & VARIAN)
   // =========================================================================
   const { aggregatedSets, dynamicCategories } = useMemo(() => {
+    const offsets = getEffectiveOffsets();
+    const isManipulated = REGISTRY_MANIPULATE_CONFIG.enabled;
+
     const grouped = new Map<
       string,
       {
@@ -364,51 +366,60 @@ export default function SetRegistryHomePage() {
       }
     });
 
-    const allSets: AggregatedSetItem[] = Array.from(grouped.values())
+    const topSixEntries = Array.from(grouped.values())
       .sort((a, b) => b.slabs.length - a.slabs.length)
-      .map((entry, idx) => {
-        let topCollectorId: string | null = null;
-        let maxPts = -1;
-        entry.collectorPointsInSet.forEach((pts, colId) => {
-          if (pts > maxPts) {
-            maxPts = pts;
-            topCollectorId = colId;
-          }
-        });
+      .slice(0, 6);
 
-        const topCol = topCollectorId ? collectorMap.get(topCollectorId) : null;
-        const leaderHandle = topCol
-          ? topCol.username.startsWith('@')
-            ? topCol.username
-            : `@${topCol.username}`
-          : 'Belum Diklaim';
+    const popularWeights = [0.35, 0.22, 0.15, 0.12, 0.09, 0.07];
 
-        const avg = (entry.gradeSum / entry.slabs.length).toFixed(2);
-        const badge =
-          idx === 0
-            ? 'TOP VOLUME'
-            : entry.slabs.length >= 10
-              ? 'HOT SET'
-              : 'ACTIVE SET';
-
-        return {
-          slug: slugifySetName(entry.setName),
-          categoryRaw: entry.tcgType,
-          title: entry.setName,
-          registeredSlabs: entry.slabs.length,
-          uniqueCardsCount: entry.uniqueCardKeys.size,
-          completionLeader: leaderHandle,
-          avgGrade: `${avg} Avg Grade`,
-          image: entry.sampleImage,
-          badge,
-        };
+    const allSets: AggregatedSetItem[] = topSixEntries.map((entry, idx) => {
+      let topCollectorId: string | null = null;
+      let maxPts = -1;
+      entry.collectorPointsInSet.forEach((pts, colId) => {
+        if (pts > maxPts) {
+          maxPts = pts;
+          topCollectorId = colId;
+        }
       });
 
-    // Batasi set populer maksimal 6 kartu/set sesuai permintaan
-    const limitedSets = allSets.slice(0, 6);
+      const topCol = topCollectorId ? collectorMap.get(topCollectorId) : null;
+      const leaderHandle = topCol
+        ? topCol.username.startsWith('@')
+          ? topCol.username
+          : `@${topCol.username}`
+        : 'Belum Diklaim';
+
+      const avg = (entry.gradeSum / entry.slabs.length).toFixed(2);
+
+      const weight = popularWeights[idx] ?? 0.05;
+      const extraSlabs = isManipulated ? Math.round(offsets.totalSlabs * weight) : 0;
+      const extraVariants = isManipulated ? Math.max(1, Math.round(extraSlabs / 5)) : 0;
+
+      const registeredSlabs = entry.slabs.length + extraSlabs;
+      const uniqueCardsCount = entry.uniqueCardKeys.size + extraVariants;
+
+      const badge =
+        idx === 0
+          ? 'TOP VOLUME'
+          : registeredSlabs >= 10
+            ? 'HOT SET'
+            : 'ACTIVE SET';
+
+      return {
+        slug: slugifySetName(entry.setName),
+        categoryRaw: entry.tcgType,
+        title: entry.setName,
+        registeredSlabs,
+        uniqueCardsCount,
+        completionLeader: leaderHandle,
+        avgGrade: `${avg} Avg Grade`,
+        image: entry.sampleImage,
+        badge,
+      };
+    });
 
     return {
-      aggregatedSets: limitedSets,
+      aggregatedSets: allSets,
       dynamicCategories: Array.from(categorySet),
     };
   }, [cards, collectorMap]);
@@ -504,7 +515,7 @@ export default function SetRegistryHomePage() {
         </div>
 
         {/* ========================================================================= */}
-        {/* 2. STATS OVERVIEW BANNER (DENGAN OFFSET AWAL & PANDUAN KODE DINAMIS)      */}
+        {/* 2. STATS OVERVIEW BANNER (TERPUSAT DI registryManipulate.ts)            */}
         {/* ========================================================================= */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
           <div className="bg-card-putih border border-line-putih rounded-2xl p-5 text-center space-y-1 shadow-xs">
@@ -631,122 +642,124 @@ export default function SetRegistryHomePage() {
         {/* ========================================================================= */}
         {/* 4. FEATURED SETS CATALOG & REGISTRY CATEGORY FILTER TERPUSAT              */}
         {/* ========================================================================= */}
-        <div className="space-y-6">
+        {REGISTRY_MANIPULATE_CONFIG.visibility.showFeaturedSetsSection && (
+          <div className="space-y-6">
 
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-line-putih-soft pb-4">
-            <div>
-              <span className="text-[10px] font-bold text-accent uppercase tracking-widest">
-                KATALOG RELEASES
-              </span>
-              <h2 className="text-2xl font-extrabold text-foreground-hitam mt-0.5 flex items-center gap-2">
-                <Layers className="w-6 h-6 text-accent" /> Set Populer (Maks. 6 Set)
-              </h2>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-line-putih-soft pb-4">
+              <div>
+                <span className="text-[10px] font-bold text-accent uppercase tracking-widest">
+                  KATALOG RELEASES
+                </span>
+                <h2 className="text-2xl font-extrabold text-foreground-hitam mt-0.5 flex items-center gap-2">
+                  <Layers className="w-6 h-6 text-accent" /> Set Populer (Maks. 6 Set)
+                </h2>
+              </div>
             </div>
-          </div>
 
-          {/* Kontrol Filter Kategori & Sub-Kategori Terpusat */}
-          <RegistryCategoryFilter
-            selectedCategory={selectedCategory}
-            onCategoryChange={setSelectedCategory}
-            selectedSubType={selectedSubType}
-            onSubTypeChange={setSelectedSubType}
-            categories={productCategories}
-            onCategoriesLoaded={setProductCategories}
-            searchQuery={searchQuery}
-            onSearchChange={setSearchQuery}
-            searchPlaceholder="Cari set rilis..."
-          />
+            {/* Kontrol Filter Kategori & Sub-Kategori Terpusat */}
+            <RegistryCategoryFilter
+              selectedCategory={selectedCategory}
+              onCategoryChange={setSelectedCategory}
+              selectedSubType={selectedSubType}
+              onSubTypeChange={setSelectedSubType}
+              categories={productCategories}
+              onCategoriesLoaded={setProductCategories}
+              searchQuery={searchQuery}
+              onSearchChange={setSearchQuery}
+              searchPlaceholder="Cari set rilis..."
+            />
 
-          {loading ? (
-            <div className="bg-card-putih border border-line-putih rounded-2xl p-12 flex flex-col items-center justify-center text-muted-hitam gap-2">
-              <Loader2 className="w-6 h-6 animate-spin text-accent" />
-              <span className="text-xs">Mengambil katalog set terdaftar dari database...</span>
-            </div>
-          ) : filteredSets.length === 0 ? (
-            <div className="bg-card-putih border border-line-putih rounded-2xl p-12 text-center space-y-2">
-              <Database className="w-8 h-8 text-subtle-hitam mx-auto" />
-              <p className="text-sm font-bold text-foreground-hitam">Belum ada set yang sesuai</p>
-              <p className="text-xs text-muted-hitam">
-                Coba ubah kata kunci pencarian atau filter kategori TCG di atas.
-              </p>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              {filteredSets.map((set) => (
-                <div
-                  key={set.slug}
-                  className="bg-card-putih border border-line-putih hover:border-red-500/40 rounded-2xl p-5 space-y-4 transition-all duration-300 hover:translate-y-[-2px] group shadow-xs"
-                >
-                  <div className="flex items-start gap-4">
-                    <div className="w-20 h-28 bg-elevated-hitam rounded-xl border border-line-putih p-1.5 shrink-0 relative overflow-hidden flex items-center justify-center">
-                      <Image
-                        src={set.image}
-                        alt={set.title}
-                        width={896}
-                        height={1200}
-                        className="w-full h-auto max-h-full object-contain group-hover:scale-105 transition-transform duration-300"
-                      />
-                    </div>
-
-                    <div className="space-y-2 flex-1 min-w-0">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[10px] font-bold text-accent bg-accent-soft border border-accent-border px-2 py-0.5 rounded">
-                          {set.badge}
-                        </span>
-                        <span className="text-xs text-subtle-hitam">
-                          {set.uniqueCardsCount} Varian Kartu
-                        </span>
+            {loading ? (
+              <div className="bg-card-putih border border-line-putih rounded-2xl p-12 flex flex-col items-center justify-center text-muted-hitam gap-2">
+                <Loader2 className="w-6 h-6 animate-spin text-accent" />
+                <span className="text-xs">Mengambil katalog set terdaftar dari database...</span>
+              </div>
+            ) : filteredSets.length === 0 ? (
+              <div className="bg-card-putih border border-line-putih rounded-2xl p-12 text-center space-y-2">
+                <Database className="w-8 h-8 text-subtle-hitam mx-auto" />
+                <p className="text-sm font-bold text-foreground-hitam">Belum ada set yang sesuai</p>
+                <p className="text-xs text-muted-hitam">
+                  Coba ubah kata kunci pencarian atau filter kategori TCG di atas.
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                {filteredSets.map((set) => (
+                  <div
+                    key={set.slug}
+                    className="bg-card-putih border border-line-putih hover:border-red-500/40 rounded-2xl p-5 space-y-4 transition-all duration-300 hover:translate-y-[-2px] group shadow-xs"
+                  >
+                    <div className="flex items-start gap-4">
+                      <div className="w-20 h-28 bg-elevated-hitam rounded-xl border border-line-putih p-1.5 shrink-0 relative overflow-hidden flex items-center justify-center">
+                        <Image
+                          src={set.image}
+                          alt={set.title}
+                          width={896}
+                          height={1200}
+                          className="w-full h-auto max-h-full object-contain group-hover:scale-105 transition-transform duration-300"
+                        />
                       </div>
 
-                      <h3 className="text-base font-bold text-foreground-hitam group-hover:text-accent transition-colors leading-snug line-clamp-2">
-                        {set.title}
-                      </h3>
-
-                      <div className="text-xs text-muted-hitam space-y-1 pt-1">
-                        <div className="flex justify-between">
-                          <span>Slab Terdaftar:</span>
-                          <strong className="text-foreground-hitam font-mono">
-                            {set.registeredSlabs.toLocaleString('id-ID')} Kartu
-                          </strong>
+                      <div className="space-y-2 flex-1 min-w-0">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[10px] font-bold text-accent bg-accent-soft border border-accent-border px-2 py-0.5 rounded">
+                            {set.badge}
+                          </span>
+                          <span className="text-xs text-subtle-hitam">
+                            {set.uniqueCardsCount} Varian Kartu
+                          </span>
                         </div>
-                        <div className="flex justify-between">
-                          <span>Peringkat 1 Set:</span>
-                          {set.completionLeader && set.completionLeader !== 'Belum Diklaim' && set.completionLeader !== 'Belum Ada' ? (
-                            <Link
-                              href={`/set-registry/user/${encodeURIComponent(set.completionLeader.replace(/^@/, ''))}`}
-                              className="text-emerald-600 dark:text-emerald-400 font-bold truncate max-w-[160px] hover:underline"
-                              title={`Lihat profil ${set.completionLeader}`}
-                            >
-                              {set.completionLeader}
-                            </Link>
-                          ) : (
-                            <strong className="text-emerald-600 dark:text-emerald-400 truncate max-w-[160px]">
-                              {set.completionLeader}
+
+                        <h3 className="text-base font-bold text-foreground-hitam group-hover:text-accent transition-colors leading-snug line-clamp-2">
+                          {set.title}
+                        </h3>
+
+                        <div className="text-xs text-muted-hitam space-y-1 pt-1">
+                          <div className="flex justify-between">
+                            <span>Slab Terdaftar:</span>
+                            <strong className="text-foreground-hitam font-mono">
+                              {set.registeredSlabs.toLocaleString('id-ID')} Kartu
                             </strong>
-                          )}
+                          </div>
+                          <div className="flex justify-between">
+                            <span>Peringkat 1 Set:</span>
+                            {set.completionLeader && set.completionLeader !== 'Belum Diklaim' && set.completionLeader !== 'Belum Ada' ? (
+                              <Link
+                                href={`/set-registry/user/${encodeURIComponent(set.completionLeader.replace(/^@/, ''))}`}
+                                className="text-emerald-600 dark:text-emerald-400 font-bold truncate max-w-[160px] hover:underline"
+                                title={`Lihat profil ${set.completionLeader}`}
+                              >
+                                {set.completionLeader}
+                              </Link>
+                            ) : (
+                              <strong className="text-emerald-600 dark:text-emerald-400 truncate max-w-[160px]">
+                                {set.completionLeader}
+                              </strong>
+                            )}
+                          </div>
                         </div>
                       </div>
                     </div>
+
+                    <div className="pt-3 border-t border-line-putih-soft flex items-center justify-between text-xs">
+                      <span className="text-muted-hitam flex items-center gap-1">
+                        <Star className="w-3.5 h-3.5 text-amber-500 fill-amber-400 dark:text-amber-400" /> {set.avgGrade}
+                      </span>
+
+                      <Link
+                        href={`/set-registry/detail/${set.slug}`}
+                        className="text-accent hover:opacity-80 font-bold flex items-center gap-1 group-hover:translate-x-1 transition-transform"
+                      >
+                        Buka Detail Set <ChevronRight className="w-4 h-4" />
+                      </Link>
+                    </div>
                   </div>
+                ))}
+              </div>
+            )}
 
-                  <div className="pt-3 border-t border-line-putih-soft flex items-center justify-between text-xs">
-                    <span className="text-muted-hitam flex items-center gap-1">
-                      <Star className="w-3.5 h-3.5 text-amber-500 fill-amber-400 dark:text-amber-400" /> {set.avgGrade}
-                    </span>
-
-                    <Link
-                      href={`/set-registry/detail/${set.slug}`}
-                      className="text-accent hover:opacity-80 font-bold flex items-center gap-1 group-hover:translate-x-1 transition-transform"
-                    >
-                      Buka Detail Set <ChevronRight className="w-4 h-4" />
-                    </Link>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-
-        </div>
+          </div>
+        )}
 
         {/* ========================================================================= */}
         {/* 5. CALL TO ACTION BANNER                                                  */}
