@@ -567,7 +567,7 @@ export default function Home() {
               </span>
               <span className="text-subtle-putih hidden sm:inline">•</span>
               <span className="flex items-center gap-1.5">
-                <Check className="w-3.5 h-3.5 text-red-500" /> Drop Point Tersedia di Jakarta, Surabaya & Bandung
+                <Check className="w-3.5 h-3.5 text-red-500" /> Drop Point Tersedia di Jakarta & Bogor
               </span>
             </div>
 
