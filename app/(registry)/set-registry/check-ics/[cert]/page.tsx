@@ -7,18 +7,17 @@ import Link from 'next/link';
 import { supabase } from '@/lib/supabase';
 import CollectorAvatar from '@/components/CollectorAvatar';
 import {
-  Search,
-  ShieldCheck,
   CheckCircle2,
   Download,
   AlertTriangle,
   Radio,
   Lock,
-  Camera,
   ExternalLink,
   RotateCcw,
   Loader2,
   Star,
+  Layers,
+  TrendingUp,
 } from 'lucide-react';
 
 interface CollectorInfo {
@@ -38,6 +37,8 @@ interface CardRegistryRecord {
   card_number: string | null;
   language: string | null;
   tcg_type: string | null;
+  category: string | null;
+  estimated_value: number | null;
   final_grade: number;
   grade_label: string;
   sub_centering: number;
@@ -56,6 +57,11 @@ interface CardRegistryRecord {
   collectors?: CollectorInfo | null;
 }
 
+interface PopulationStats {
+  sameGradeCount: number;
+  totalItemCount: number;
+}
+
 function resolveCardImageUrl(url: string | null | undefined): string {
   if (!url) return '/images/home/card1.jpg';
   const trimmed = url.trim();
@@ -69,7 +75,7 @@ function resolveCardImageUrl(url: string | null | undefined): string {
       const idParam = parsed.searchParams.get('id');
       const driveId = fileMatch?.[1] || idParam;
       if (driveId) {
-        return `https://drive.google.com/thumbnail?id=${driveId}&sz=w800`;
+        return `https://lh3.googleusercontent.com/d/${driveId}=w800`;
       }
     }
 
@@ -89,42 +95,86 @@ function CheckIcsDetailContent() {
 
   const rawParamCert = params?.cert ? decodeURIComponent(params.cert).trim().toUpperCase() : '';
 
-  const [certInput, setCertInput] = useState(rawParamCert);
   const [activeTab, setActiveTab] = useState<'front' | 'back'>('front');
   const [isLoading, setIsLoading] = useState(true);
   const [isNotFoundState, setIsNotFoundState] = useState(false);
   const [certData, setCertData] = useState<CardRegistryRecord | null>(null);
+  const [populationStats, setPopulationStats] = useState<PopulationStats>({
+    sameGradeCount: 1,
+    totalItemCount: 1,
+  });
+  const [isLoadingPop, setIsLoadingPop] = useState(false);
 
-  const fetchCertificate = useCallback(async (code: string) => {
-    const formattedCode = code.trim().toUpperCase();
-    if (!formattedCode) return;
+  const fetchPopulationStats = useCallback(async (record: CardRegistryRecord) => {
+    setIsLoadingPop(true);
+    try {
+      const targetCategory = (record.category || record.tcg_type || 'Card / TCG').trim();
 
-    setIsLoading(true);
-    setCertInput(formattedCode);
+      const { count: totalCount } = await supabase
+        .from('card_registry')
+        .select('id', { count: 'exact', head: true })
+        .eq('set_name', record.set_name)
+        .eq('card_name', record.card_name)
+        .eq('category', targetCategory)
+        .or('is_frozen.is.null,is_frozen.eq.false');
 
-    const { data, error } = await supabase
-      .from('card_registry')
-      .select(`
-        *,
-        collectors (*)
-      `)
-      .eq('cert_number', formattedCode)
-      .maybeSingle();
+      const { count: sameGradeCount } = await supabase
+        .from('card_registry')
+        .select('id', { count: 'exact', head: true })
+        .eq('set_name', record.set_name)
+        .eq('card_name', record.card_name)
+        .eq('category', targetCategory)
+        .eq('final_grade', record.final_grade)
+        .or('is_frozen.is.null,is_frozen.eq.false');
 
-    setIsLoading(false);
-
-    if (error || !data) {
-      if (error) {
-        console.error('Supabase error detail:', error.message, error.code, error.details);
-      }
-      setCertData(null);
-      setIsNotFoundState(true);
-      return;
+      setPopulationStats({
+        totalItemCount: Math.max(1, totalCount ?? 1),
+        sameGradeCount: Math.max(1, sameGradeCount ?? 1),
+      });
+    } catch {
+      setPopulationStats({
+        totalItemCount: 1,
+        sameGradeCount: 1,
+      });
+    } finally {
+      setIsLoadingPop(false);
     }
-
-    setCertData(data as CardRegistryRecord);
-    setIsNotFoundState(false);
   }, []);
+
+  const fetchCertificate = useCallback(
+    async (code: string) => {
+      const formattedCode = code.trim().toUpperCase();
+      if (!formattedCode) return;
+
+      setIsLoading(true);
+
+      const { data, error } = await supabase
+        .from('card_registry')
+        .select(`
+          *,
+          collectors (*)
+        `)
+        .eq('cert_number', formattedCode)
+        .maybeSingle();
+
+      setIsLoading(false);
+
+      if (error || !data) {
+        if (error) {
+          console.error('Supabase error detail:', error.message, error.code, error.details);
+        }
+        setCertData(null);
+        setIsNotFoundState(true);
+        return;
+      }
+
+      const typedRecord = data as CardRegistryRecord;
+      setCertData(typedRecord);
+      setIsNotFoundState(false);
+      fetchPopulationStats(typedRecord);
+    },
+    [fetchPopulationStats]
+  );
 
   useEffect(() => {
     if (rawParamCert) {
@@ -134,19 +184,6 @@ function CheckIcsDetailContent() {
       setIsNotFoundState(true);
     }
   }, [rawParamCert, fetchCertificate]);
-
-  const handleSearch = (e: React.FormEvent) => {
-    e.preventDefault();
-    const formattedCode = certInput.trim().toUpperCase();
-    if (!formattedCode) return;
-
-    if (formattedCode === rawParamCert) {
-      fetchCertificate(formattedCode);
-      return;
-    }
-
-    router.push(`/check-ics/${encodeURIComponent(formattedCode)}`);
-  };
 
   const resetToSearchPage = () => {
     router.push('/check-ics');
@@ -164,15 +201,19 @@ function CheckIcsDetailContent() {
   const formatAuditTimestamp = (isoString: string | null) => {
     if (!isoString) return 'TERVERIFIKASI DATABASE';
     return (
-      new Date(isoString).toLocaleString('id-ID', {
-        day: '2-digit',
-        month: 'long',
-        year: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-      }).toUpperCase() + ' WIB'
+      new Date(isoString)
+        .toLocaleString('id-ID', {
+          day: '2-digit',
+          month: 'long',
+          year: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+        })
+        .toUpperCase() + ' WIB'
     );
   };
+
+  const displayCategory = certData?.category || certData?.tcg_type || 'Card / TCG';
 
   const collectorHandle = certData?.collectors?.username
     ? certData.collectors.username.startsWith('@')
@@ -181,13 +222,12 @@ function CheckIcsDetailContent() {
     : certData?.collectors?.display_name || certData?.collectors?.full_name || null;
 
   const collectorSlug = certData?.collectors?.username
-    ? certData.collectors.username.replace('@', '')
-    : certData?.collectors?.id || '';
+    ? certData.collectors.username.replace('@', '').trim()
+    : certData?.collector_id || '';
 
   return (
     <div className="bg-surface text-foreground-hitam min-h-screen pt-28 md:pt-32 pb-20 transition-colors duration-300">
       <div className="max-w-7xl mx-auto space-y-12">
-
         {isLoading && (
           <div className="bg-card-hitam border border-line-hitam rounded-3xl p-12 text-center space-y-3 max-w-4xl mx-auto">
             <Loader2 className="w-8 h-8 text-red-500 animate-spin mx-auto" />
@@ -200,19 +240,21 @@ function CheckIcsDetailContent() {
         {!isLoading && !isNotFoundState && certData && (
           <div className="space-y-6 animate-fadeIn max-w-6xl mx-auto">
             <div
-              className={`bg-card-hitam border rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row items-center justify-between gap-4 shadow-xl backdrop-blur-md ${
-                certData.is_frozen ? 'border-amber-500/50' : 'border-emerald-500/40'
-              }`}
+              className={`bg-card-hitam sm:mx-0 mx-4 border rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row items-center justify-between gap-4 shadow-xl backdrop-blur-md ${certData.is_frozen ? 'border-amber-500/50' : 'border-emerald-500/40'
+                }`}
             >
               <div className="flex items-center gap-3">
                 <div
-                  className={`p-2.5 rounded-xl border ${
-                    certData.is_frozen
-                      ? 'bg-amber-500/15 border-amber-500/30 text-amber-400'
-                      : 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400'
-                  }`}
+                  className={`p-2.5 rounded-xl border ${certData.is_frozen
+                    ? 'bg-amber-500/15 border-amber-500/30 text-amber-400'
+                    : 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400'
+                    }`}
                 >
-                  {certData.is_frozen ? <AlertTriangle className="w-6 h-6" /> : <CheckCircle2 className="w-6 h-6" />}
+                  {certData.is_frozen ? (
+                    <AlertTriangle className="w-6 h-6" />
+                  ) : (
+                    <CheckCircle2 className="w-6 h-6" />
+                  )}
                 </div>
                 <div>
                   <div className="flex items-center gap-2">
@@ -229,7 +271,11 @@ function CheckIcsDetailContent() {
                   </div>
                   <p className="text-xs text-muted-putih mt-0.5">
                     Terdaftar di Database Resmi ICS • Status:{' '}
-                    <strong className={certData.is_frozen ? 'text-amber-400 font-normal' : 'text-emerald-400 font-normal'}>
+                    <strong
+                      className={
+                        certData.is_frozen ? 'text-amber-400 font-normal' : 'text-emerald-400 font-normal'
+                      }
+                    >
                       {certData.is_encapsulated ? 'Aktif & Sonic Encapsulated' : 'TERDAFTAR (NON-ENCAPSULATED)'}
                     </strong>
                   </p>
@@ -239,7 +285,9 @@ function CheckIcsDetailContent() {
               <div className="flex items-center gap-3">
                 <div className="text-right text-xs text-muted-putih">
                   <span className="block text-[10px] text-subtle-putih uppercase">Tanggal Penerbitan</span>
-                  <span className="text-foreground-putih font-semibold">{formatAuditTimestamp(certData.created_at)}</span>
+                  <span className="text-foreground-putih font-semibold">
+                    {formatAuditTimestamp(certData.created_at)}
+                  </span>
                 </div>
                 <button
                   type="button"
@@ -252,29 +300,27 @@ function CheckIcsDetailContent() {
               </div>
             </div>
 
-            <div className="bg-card-hitam border border-line-hitam rounded-3xl p-6 sm:p-8 shadow-2xl backdrop-blur-md">
+            <div className="bg-card-hitam sm:mx-0 mx-4 border border-line-hitam rounded-3xl p-6 sm:p-8 shadow-2xl backdrop-blur-md">
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
                 <div className="lg:col-span-5 space-y-4">
                   <div className="flex items-center gap-2 bg-elevated-hitam p-1 rounded-xl border border-line-hitam-soft">
                     <button
                       type="button"
                       onClick={() => setActiveTab('front')}
-                      className={`flex-1 py-2 text-xs font-bold rounded-lg transition-colors cursor-pointer ${
-                        activeTab === 'front'
-                          ? 'bg-red-600 text-white'
-                          : 'text-muted-putih hover:text-foreground-putih'
-                      }`}
+                      className={`flex-1 py-2 text-xs font-bold rounded-lg transition-colors cursor-pointer ${activeTab === 'front'
+                        ? 'bg-red-600 text-white'
+                        : 'text-muted-putih hover:text-foreground-putih'
+                        }`}
                     >
                       Tampak Depan
                     </button>
                     <button
                       type="button"
                       onClick={() => setActiveTab('back')}
-                      className={`flex-1 py-2 text-xs font-bold rounded-lg transition-colors cursor-pointer ${
-                        activeTab === 'back'
-                          ? 'bg-red-600 text-white'
-                          : 'text-muted-putih hover:text-foreground-putih'
-                      }`}
+                      className={`flex-1 py-2 text-xs font-bold rounded-lg transition-colors cursor-pointer ${activeTab === 'back'
+                        ? 'bg-red-600 text-white'
+                        : 'text-muted-putih hover:text-foreground-putih'
+                        }`}
                     >
                       Tampak Belakang
                     </button>
@@ -288,16 +334,13 @@ function CheckIcsDetailContent() {
                       alt={certData.card_name}
                       width={717}
                       height={1210}
+                      loading="eager"
+                      priority
                       unoptimized
-                      className="object-contain h-[90%] w-auto drop-shadow-2xl group-hover:scale-[1.03] transition-transform duration-300"
+                      referrerPolicy="no-referrer"
+                      className="object-contain h-[90%] w-auto drop-shadow-2xl group-hover:scale-[1.03] transition-transform duration-3          00"
                     />
 
-                    <div className="absolute bottom-3 left-3 right-3 bg-elevated-hitam/90 backdrop-blur-md border border-line-hitam rounded-xl p-2.5 flex items-center justify-between text-[11px]">
-                      <span className="font-mono text-muted-putih">CERT: {certData.cert_number}</span>
-                      <span className="text-emerald-400 flex items-center gap-1 font-semibold">
-                        <Lock className="w-3 h-3" /> {certData.is_encapsulated ? 'SONIC SEALED' : 'VERIFIED'}
-                      </span>
-                    </div>
                   </div>
 
                   <div className="flex justify-between items-center text-[11px] text-muted-putih px-1">
@@ -315,24 +358,83 @@ function CheckIcsDetailContent() {
                       <CheckCircle2 className="w-3.5 h-3.5" /> Sertifikat Terverifikasi
                     </span>
                   </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 items-center justify-between p-3.5 bg-elevated-hitam border border-line-hitam-soft rounded-2xl text-xs">
+                    {collectorHandle && collectorSlug ? (
+                      <Link
+                        href={`/set-registry/user/${encodeURIComponent(collectorSlug)}`}
+                        className="flex items-center gap-2.5 group hover:opacity-90 transition-opacity"
+                      >
+                        <CollectorAvatar
+                          avatarBg={certData.collectors?.avatar_bg}
+                          username={collectorHandle || 'U'}
+                          sizeClass="w-8 h-8"
+                          textSizeClass="text-xs"
+                          shapeClass="rounded-full"
+                          fallbackBgClass="bg-red-600/20 text-red-500"
+                        />
+                        <div>
+                          <span className="text-subtle-putih text-[10px] block">PEMILIK TERDAFTAR</span>
+                          <strong className="text-foreground-putih group-hover:text-accent transition-colors">
+                            {collectorHandle}
+                          </strong>
+                        </div>
+                      </Link>
+                    ) : (
+                      <div className="flex items-center gap-2.5">
+                        <CollectorAvatar
+                          avatarBg={certData?.collectors?.avatar_bg}
+                          username="U"
+                          sizeClass="w-8 h-8"
+                          textSizeClass="text-xs"
+                          shapeClass="rounded-full"
+                          fallbackBgClass="bg-red-600/20 text-red-500"
+                        />
+                        <div>
+                          <span className="text-subtle-putih text-[10px] block">PEMILIK TERDAFTAR</span>
+                          <strong className="text-foreground-putih">
+                            UNCLAIMED (Belum Diklaim di Registry)
+                          </strong>
+                        </div>
+                      </div>
+                    )}
+
+                    {collectorHandle && collectorSlug ? (
+                      <Link
+                        href={`/set-registry/user/${encodeURIComponent(collectorSlug)}`}
+                        className="text-red-400 hover:text-red-300 font-bold flex items-center gap-1 text-[11px] mt-4 md:mt-0 justify-end"
+                      >
+                        Lihat Koleksi di Registry <ExternalLink className="w-3.5 h-3.5" />
+                      </Link>
+                    ) : (
+                      <Link
+                        href="/set-registry/submit"
+                        className="text-emerald-400 hover:text-emerald-300 font-bold flex items-center gap-1 text-[11px] mt-4 md:mt-0 justify-end"
+                      >
+                        Klaim Sertifikat Ini <ExternalLink className="w-3.5 h-3.5" />
+                      </Link>
+                    )}
+                  </div>
                 </div>
 
                 <div className="lg:col-span-7 space-y-6">
-                  <div className="space-y-1.5 border-b border-line-hitam-soft pb-5">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-[10px] font-bold text-red-500 uppercase tracking-widest">
-                        {certData.tcg_type || 'TCG'} • {certData.language || 'Japanese'}
-                      </span>
-                      {certData.card_number && (
-                        <span className="text-[10px] font-mono text-muted-putih bg-elevated-hitam px-2 py-0.5 rounded border border-line-hitam-soft">
+                  {/* Judul Utama (card_name) + Nomor Seri (card_number) */}
+                  <div className="space-y-2 border-b border-line-hitam-soft pb-5">
+                    <span className="text-[11px] text-subtle-putih block">
+                      Nama Item
+                    </span>
+                    <h2 className="text-xl sm:text-2xl font-extrabold text-foreground-putih leading-snug">
+                      {certData.card_name}
+                    </h2>
+
+                    {certData.card_number && (
+                      <div className="pt-1 flex flex-wrap items-center gap-2">
+                        <span className="text-[11px] text-subtle-putih">Nomor Seri Item:</span>
+                        <span className="text-[11px] font-mono font-semibold text-amber-300 bg-amber-500/15 border border-amber-500/30 px-2.5 py-0.5 rounded-md">
                           {certData.card_number}
                         </span>
-                      )}
-                    </div>
-                    <h2 className="text-xl sm:text-2xl font-extrabold text-foreground-putih leading-snug">
-                      {certData.set_name} — {certData.card_name}
-                      {certData.card_number ? ` ${certData.card_number}` : ''}
-                    </h2>
+                      </div>
+                    )}
                   </div>
 
                   <div className="bg-elevated-hitam border border-line-hitam rounded-2xl p-5 flex items-center justify-between">
@@ -353,37 +455,91 @@ function CheckIcsDetailContent() {
                         <span className="font-mono font-bold">+{certData.points.toLocaleString('id-ID')} PTS</span>
                       </p>
                     </div>
+                  </div>
 
-                    <div
-                      className="w-14 h-14 rounded-2xl bg-red-600/15 border border-red-500/30 text-red-500 flex items-center justify-center shrink-0"
-                      title="Grade ICS Verified"
-                    >
-                      <Star className="w-7 h-7 fill-red-500/30 text-red-500" />
+                  {/* ICS Population & ICS Estimate (Coming Soon) */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    <div className="bg-elevated-hitam border border-line-hitam-soft rounded-2xl p-4 space-y-1">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[10px] font-bold text-subtle-putih uppercase tracking-wider flex items-center gap-1.5">
+                          <Layers className="w-3.5 h-3.5 text-red-400" /> ICS POPULATION
+                        </span>
+                        <span className="text-[10px] text-muted-putih font-mono">
+                          Grade {Number(certData.final_grade).toFixed(1)}
+                        </span>
+                      </div>
+                      {isLoadingPop ? (
+                        <div className="pt-1 text-muted-putih text-xs">Menghitung populasi...</div>
+                      ) : (
+                        <>
+                          <div className="flex items-baseline gap-2 pt-0.5">
+                            <span className="text-2xl font-black text-foreground-putih font-mono">
+                              {populationStats.sameGradeCount.toLocaleString('id-ID')}
+                            </span>
+                            <span className="text-[11px] text-emerald-400 font-semibold">
+                              di grade ini
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-muted-putih">
+                            Total terdaftar di ICS:{' '}
+                            <span className="font-mono font-semibold text-foreground-putih">
+                              {populationStats.totalItemCount.toLocaleString('id-ID')}
+                            </span>
+                          </p>
+                        </>
+                      )}
+                    </div>
+
+                    <div className="bg-elevated-hitam border border-line-hitam-soft rounded-2xl p-4 space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[10px] font-bold text-subtle-putih uppercase tracking-wider flex items-center gap-1.5">
+                          <TrendingUp className="w-3.5 h-3.5 text-amber-400" /> ICS ESTIMATE
+                        </span>
+                        <span className="text-[10px] font-bold text-amber-400 bg-amber-500/15 border border-amber-500/30 px-2 py-0.5 rounded">
+                          COMING SOON
+                        </span>
+                      </div>
+                      <div className="text-sm font-bold text-muted-putih pt-0.5">
+                        Estimasi Nilai Pasar
+                      </div>
+                      <p className="text-[11px] text-subtle-putih leading-relaxed">
+                        Fitur estimasi nilai koleksi ICS sedang dalam tahap pengembangan dan akan segera hadir.
+                      </p>
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-                    <div className="bg-elevated-hitam border border-line-hitam-soft rounded-xl p-3">
-                      <span className="text-subtle-putih text-[10px] block uppercase">NOMOR SERTIFIKAT</span>
-                      <span className="font-bold font-mono text-foreground-putih mt-0.5 block truncate">
-                        {certData.cert_number}
-                      </span>
+                  {/* Metadata 2 Baris x 3 Kartu */}
+                  <div className="space-y-3 text-xs">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div className="bg-elevated-hitam border border-line-hitam-soft rounded-xl p-3">
+                        <span className="text-subtle-putih text-[10px] block uppercase">NOMOR SERTIFIKAT</span>
+                        <span className="font-bold font-mono text-foreground-putih mt-0.5 block break-all">
+                          {certData.cert_number}
+                        </span>
+                      </div>
+                      <div className="bg-elevated-hitam border border-line-hitam-soft rounded-xl p-3">
+                        <span className="text-subtle-putih text-[10px] block uppercase">KATEGORI</span>
+                        <span className="font-bold text-foreground-putih mt-0.5 block">{displayCategory}</span>
+                      </div>
+                      <div className="bg-elevated-hitam border border-line-hitam-soft rounded-xl p-3">
+                        <span className="text-subtle-putih text-[10px] block uppercase">BAHASA / EDISI</span>
+                        <span className="font-bold text-emerald-400 mt-0.5 block">
+                          {certData.language || 'Japanese'}
+                        </span>
+                      </div>
                     </div>
-                    <div className="bg-elevated-hitam border border-line-hitam-soft rounded-xl p-3">
-                      <span className="text-subtle-putih text-[10px] block uppercase">TANGGAL GRADING</span>
-                      <span className="font-bold text-foreground-putih mt-0.5 block">
-                        {formatTanggal(certData.created_at)}
-                      </span>
-                    </div>
-                    <div className="bg-elevated-hitam border border-line-hitam-soft rounded-xl p-3">
-                      <span className="text-subtle-putih text-[10px] block uppercase">BAHASA / EDISI</span>
-                      <span className="font-bold text-emerald-400 mt-0.5 block">
-                        {certData.language || 'Japanese'}
-                      </span>
-                    </div>
-                    <div className="bg-elevated-hitam border border-line-hitam-soft rounded-xl p-3">
-                      <span className="text-subtle-putih text-[10px] block uppercase">LAB PEMERIKSA</span>
-                      <span className="font-bold text-foreground-putih mt-0.5 block">Lab Forensik JKT</span>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="bg-elevated-hitam border border-line-hitam-soft rounded-xl p-3">
+                        <span className="text-subtle-putih text-[10px] block uppercase">LAB PEMERIKSA</span>
+                        <span className="font-bold text-foreground-putih mt-0.5 block">Lab Forensik JKT</span>
+                      </div>
+                      <div className="bg-elevated-hitam border border-line-hitam-soft rounded-xl p-3">
+                        <span className="text-subtle-putih text-[10px] block uppercase">TANGGAL GRADING</span>
+                        <span className="font-bold text-foreground-putih mt-0.5 block">
+                          {formatTanggal(certData.created_at)}
+                        </span>
+                      </div>
                     </div>
                   </div>
 
@@ -400,7 +556,10 @@ function CheckIcsDetailContent() {
                           <span className="text-emerald-400">{Number(certData.sub_centering).toFixed(1)}</span>
                         </div>
                         <div className="w-full bg-white/10 h-1.5 rounded-full overflow-hidden">
-                          <div className="bg-emerald-500 h-full" style={{ width: `${certData.sub_centering * 10}%` }} />
+                          <div
+                            className="bg-emerald-500 h-full"
+                            style={{ width: `${certData.sub_centering * 10}%` }}
+                          />
                         </div>
                         <span className="text-[10px] text-subtle-putih block">Rasio Simetri Kartu</span>
                       </div>
@@ -411,7 +570,10 @@ function CheckIcsDetailContent() {
                           <span className="text-emerald-400">{Number(certData.sub_corners).toFixed(1)}</span>
                         </div>
                         <div className="w-full bg-white/10 h-1.5 rounded-full overflow-hidden">
-                          <div className="bg-emerald-500 h-full" style={{ width: `${certData.sub_corners * 10}%` }} />
+                          <div
+                            className="bg-emerald-500 h-full"
+                            style={{ width: `${certData.sub_corners * 10}%` }}
+                          />
                         </div>
                         <span className="text-[10px] text-subtle-putih block">Inspeksi Presisi Sudut</span>
                       </div>
@@ -422,7 +584,10 @@ function CheckIcsDetailContent() {
                           <span className="text-emerald-400">{Number(certData.sub_edges).toFixed(1)}</span>
                         </div>
                         <div className="w-full bg-white/10 h-1.5 rounded-full overflow-hidden">
-                          <div className="bg-emerald-500 h-full" style={{ width: `${certData.sub_edges * 10}%` }} />
+                          <div
+                            className="bg-emerald-500 h-full"
+                            style={{ width: `${certData.sub_edges * 10}%` }}
+                          />
                         </div>
                         <span className="text-[10px] text-subtle-putih block">Inspeksi Tepi &amp; Potongan</span>
                       </div>
@@ -433,7 +598,10 @@ function CheckIcsDetailContent() {
                           <span className="text-emerald-400">{Number(certData.sub_surface).toFixed(1)}</span>
                         </div>
                         <div className="w-full bg-white/10 h-1.5 rounded-full overflow-hidden">
-                          <div className="bg-emerald-500 h-full" style={{ width: `${certData.sub_surface * 10}%` }} />
+                          <div
+                            className="bg-emerald-500 h-full"
+                            style={{ width: `${certData.sub_surface * 10}%` }}
+                          />
                         </div>
                         <span className="text-[10px] text-subtle-putih block">Inspeksi Permukaan &amp; Foil</span>
                       </div>
@@ -451,63 +619,6 @@ function CheckIcsDetailContent() {
                     </div>
                   )}
 
-                  <div className="grid grid-cols-1 md:grid-cols-2 items-center justify-between p-3.5 bg-elevated-hitam border border-line-hitam-soft rounded-2xl text-xs gap-3">
-                    {collectorHandle && collectorSlug ? (
-                      <Link
-                        href={`/set-registry/user/${encodeURIComponent(collectorSlug)}`}
-                        className="flex items-center gap-2.5 group/owner hover:opacity-90 transition-opacity"
-                        title={`Lihat profil ${collectorHandle}`}
-                      >
-                        <CollectorAvatar
-                          avatarBg={certData.collectors?.avatar_bg}
-                          username={collectorHandle || 'U'}
-                          sizeClass="w-8 h-8"
-                          textSizeClass="text-xs"
-                          shapeClass="rounded-full"
-                          fallbackBgClass="bg-red-600/20 text-red-500"
-                        />
-                        <div>
-                          <span className="text-subtle-putih text-[10px] block">PEMILIK TERDAFTAR</span>
-                          <strong className="text-foreground-putih group-hover/owner:text-red-400 transition-colors">
-                            {collectorHandle}
-                          </strong>
-                        </div>
-                      </Link>
-                    ) : (
-                      <div className="flex items-center gap-2.5">
-                        <CollectorAvatar
-                          avatarBg={certData.collectors?.avatar_bg}
-                          username="U"
-                          sizeClass="w-8 h-8"
-                          textSizeClass="text-xs"
-                          shapeClass="rounded-full"
-                          fallbackBgClass="bg-red-600/20 text-red-500"
-                        />
-                        <div>
-                          <span className="text-subtle-putih text-[10px] block">PEMILIK TERDAFTAR</span>
-                          <strong className="text-foreground-putih">
-                            {collectorHandle || 'UNCLAIMED (Belum Diklaim di Registry)'}
-                          </strong>
-                        </div>
-                      </div>
-                    )}
-
-                    {collectorHandle && collectorSlug ? (
-                      <Link
-                        href={`/set-registry/user/${encodeURIComponent(collectorSlug)}`}
-                        className="text-red-400 hover:text-red-300 font-bold flex items-center gap-1 text-[11px] mt-2 md:mt-0 justify-end"
-                      >
-                        Lihat Koleksi di Registry <ExternalLink className="w-3.5 h-3.5" />
-                      </Link>
-                    ) : (
-                      <Link
-                        href="/set-registry/submit"
-                        className="text-emerald-400 hover:text-emerald-300 font-bold flex items-center gap-1 text-[11px] mt-2 md:mt-0 justify-end"
-                      >
-                        Klaim Sertifikat Ini <ExternalLink className="w-3.5 h-3.5" />
-                      </Link>
-                    )}
-                  </div>
                 </div>
               </div>
             </div>

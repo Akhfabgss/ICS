@@ -3,8 +3,8 @@ import './globals.css';
 
 export const metadata: Metadata = {
   title: {
-    default: 'ICS — Indonesia Collectible Standard',
-    template: '%s | ICS — Indonesia Collectible Standard',
+    default: 'ICS — Indonesia Collectibles Standard',
+    template: '%s | ICS — Indonesia Collectibles Standard',
   },
   description:
     'Standar baru pemeriksaan, penilaian kondisi (grading), dan rekam jejak digital aset koleksi di Indonesia.',
@@ -12,6 +12,14 @@ export const metadata: Metadata = {
     icon: '/images/logo/ICS-Logo2.ico',
     shortcut: '/images/logo/ICS-Logo2.ico',
     apple: '/images/logo/ICS-Logo2.ico',
+  },
+  openGraph: {
+    title: "ICS — Indonesia Collectibles Standard",
+    description: "Standar baru pemeriksaan, penilaian kondisi (grading), dan rekam jejak digital aset koleksi di Indonesia.",
+    url: "/",
+    siteName: "ICS — Indonesia Collectibles Standard",
+    locale: "id_ID",
+    type: "website",
   },
 };
 

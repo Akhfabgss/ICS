@@ -31,8 +31,8 @@ export default function Footer() {
           {/* LOGO & DESKRIPSI BRAND */}
           <div className="lg:col-span-5 space-y-4">
             <Link href="/" className="inline-block group">
-              <div className="bg-[#0A0C10] border border-white/10 px-4 py-2 rounded-md transition-all duration-300 group-hover:border-red-500/50">
-                <img src="./images/logo/ICS-Logo.png" alt="Logo-ICS" className='w-12 h-12' />
+              <div className="bg-[#0A0C10] border border-white/10 px-4 py-2 rounded-md transition-all duration-300">
+                <img src="/images/logo/ICS-Logo.png" alt="Logo-ICS" className='w-12 h-12' />
               </div>
             </Link>
             <p className="text-gray-400 text-xs sm:text-sm leading-relaxed max-w-md">
